@@ -288,12 +288,16 @@ struct PullRequestStoreTests {
         #expect(store.state(for: .reviewRequested).pullRequests.map(\.id) == ["r3"])
         #expect(store.state(for: .reviewRequested).phase == .loaded)
         #expect(!store.isRefreshing)
+        // The refresh that waited on the old load followed the new one.
+        await refresh.value
+        #expect(client.waitingCount == 2)
 
         // The old load ends late, with results and an error: neither shows.
         client.respond(.reviewRequested, with: [makePullRequest(id: "r1"), makePullRequest(id: "r2")])
         client.respond(.authored, with: .failure(.unauthorized))
+        let replaced = try #require(store.replacedLoad)
         client.release()
-        await refresh.value
+        await replaced.value
         #expect(client.cancelledCount == 2)
         #expect(store.state(for: .reviewRequested).pullRequests.map(\.id) == ["r3"])
         #expect(store.state(for: .reviewRequested).phase == .loaded)
@@ -319,14 +323,50 @@ struct PullRequestStoreTests {
         // The old load ends late: nothing it fetched shows.
         client.respond(.reviewRequested, with: [makePullRequest(id: "r1")])
         client.respond(.authored, with: .failure(.unauthorized))
+        let replaced = try #require(store.replacedLoad)
         client.release()
         await refresh.value
+        await replaced.value
         #expect(client.cancelledCount == 2)
         #expect(store.tokenState == .missing)
         #expect(store.state(for: .reviewRequested) == SectionState())
         #expect(store.state(for: .authored) == SectionState())
         #expect(store.reviewRequestedCount == nil)
         #expect(!store.isRefreshing)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func waitersFollowTheLoadThatReplacesACancelledOne() async throws {
+        let tokenStore = InMemoryTokenStore(token: "ghp_old")
+        let store = makeStore(tokenStore: tokenStore)
+        client.isGated = true
+        store.startTimer()
+        await clock.waitUntilSleeping(1)
+        clock.fire()
+        await client.waitUntilWaiting(2)
+        // A manual refresh joins the timer's load.
+        let refresh = Task { await store.refresh() }
+
+        try tokenStore.save("ghp_new")
+        let change = Task { await store.tokenDidChange() }
+        await client.waitUntilWaiting(4)
+        client.releaseNewest(2)
+        await change.value
+
+        // The old fetches still hang, yet both waiters have returned: the
+        // refresh ends and the timer sleeps again.
+        await refresh.value
+        await clock.waitUntilSleeping(1)
+        #expect(client.waitingCount == 2)
+        #expect(!store.isRefreshing)
+
+        // The timer keeps ticking, with the new token.
+        clock.fire()
+        await client.waitUntilWaiting(4)
+        #expect(factory.tokens == ["ghp_old", "ghp_new", "ghp_new"])
+
+        store.stopTimer()
+        client.release()
     }
 
     // MARK: - Keychain reads after a failed read
@@ -377,21 +417,50 @@ struct PullRequestStoreTests {
         #expect(store.tokenState == .unreadable)
     }
 
-    @Test func openingSettingsRereadsAfterAFailedRead() async {
+    /// Opens Settings the way `PopoverView.openSettings()` does: the
+    /// settings model reads the Keychain and the store reuses that read.
+    func openSettings(_ settings: SettingsViewModel, _ store: PullRequestStore) async {
+        let tokenRead = settings.refresh()
+        await store.settingsOpened(tokenRead: tokenRead)
+    }
+
+    @Test func openingSettingsAfterAFailedReadReadsTheKeychainOnce() async {
         let (store, tokenStore) = await makeStoreWithUnreadableToken()
-        await store.settingsOpened()
+        let settings = SettingsViewModel(store: tokenStore)
+
+        // The read fails again: one read, and the store stays unreadable.
+        await openSettings(settings, store)
         #expect(tokenStore.readCount == 2)
+        #expect(store.tokenState == .unreadable)
+        #expect(client.calls.isEmpty)
 
+        // The read succeeds: one read, and the store loads with that token.
         tokenStore.failReads = false
-        await store.settingsOpened()
+        await openSettings(settings, store)
         #expect(tokenStore.readCount == 3)
+        #expect(settings.status == .stored)
         #expect(store.tokenState == .present)
+        #expect(factory.tokens == ["ghp_x"])
         #expect(client.calls.count == 2)
 
-        // With the token read, opening Settings reads nothing and loads nothing.
-        await store.settingsOpened()
-        #expect(tokenStore.readCount == 3)
+        // With the token read, the store reads nothing and loads nothing.
+        await openSettings(settings, store)
+        #expect(tokenStore.readCount == 4)
         #expect(client.calls.count == 2)
+    }
+
+    @Test func openingSettingsAfterAFailedReadWithNoTokenClears() async {
+        let (store, tokenStore) = await makeStoreWithUnreadableToken()
+        tokenStore.token = nil
+        tokenStore.failReads = false
+        await openSettings(SettingsViewModel(store: tokenStore), store)
+        #expect(tokenStore.readCount == 2)
+        #expect(store.tokenState == .missing)
+        #expect(client.calls.isEmpty)
+
+        // A later timer tick or popover open doesn't read again either.
+        await store.popoverOpened()
+        #expect(tokenStore.readCount == 2)
     }
 
     @Test func tokenChangeRereadsAfterAFailedRead() async {

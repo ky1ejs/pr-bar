@@ -39,6 +39,12 @@ final class PullRequestStore {
     /// The token read last; nil until read. Never logged or shown.
     @ObservationIgnored private var token: String?
     @ObservationIgnored private var inFlight: Task<Void, Never>?
+    /// Callers waiting for the running load. A token change hands them to
+    /// the load that replaces it, so none waits on a cancelled load.
+    @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// The load a token change cancelled last, so tests can wait for it to
+    /// end. Nothing waits on it in the app.
+    @ObservationIgnored private(set) var replacedLoad: Task<Void, Never>?
     /// Set by a manual refresh: the next load may read the Keychain again
     /// after a failed read.
     @ObservationIgnored private var retryTokenRead = false
@@ -92,11 +98,25 @@ final class PullRequestStore {
         await load()
     }
 
-    /// Call when Settings opens. After a failed Keychain read, reads the
-    /// Keychain again and reloads; otherwise does nothing.
-    func settingsOpened() async {
+    /// Call when Settings opens, with what the settings model read from the
+    /// Keychain, so one open reads it once. After a failed read, takes that
+    /// read as a retry: with a token the sections reload, with none they
+    /// clear. Otherwise does nothing.
+    func settingsOpened(tokenRead: Result<String?, any Error>) async {
         guard tokenState == .unreadable else { return }
-        await refresh()
+        switch tokenRead {
+        case .failure:
+            return
+        case .success(let read):
+            guard let read, !read.isEmpty else {
+                token = nil
+                tokenState = .missing
+                states = [:]
+                return
+            }
+            token = read
+            await load()
+        }
     }
 
     /// Call after the token is saved or removed. Cancels the load running
@@ -104,7 +124,10 @@ final class PullRequestStore {
     /// new token the sections load again, and with none they are cleared.
     func tokenDidChange() async {
         generation += 1
-        inFlight?.cancel()
+        if let inFlight {
+            inFlight.cancel()
+            replacedLoad = inFlight
+        }
         inFlight = nil
         token = nil
         tokenState = .unknown
@@ -113,7 +136,7 @@ final class PullRequestStore {
     }
 
     /// Starts a load unless one is running, then waits for it. If a token
-    /// change replaces the load, waits for the new one too.
+    /// change replaces the load, waits for the new one instead.
     private func load() async {
         if inFlight == nil {
             let generation = self.generation
@@ -123,12 +146,13 @@ final class PullRequestStore {
                 guard generation == self.generation else { return }
                 inFlight = nil
                 isRefreshing = false
+                let waiting = waiters
+                waiters = []
+                waiting.forEach { $0.resume() }
             }
             isRefreshing = true
         }
-        while let task = inFlight {
-            await task.value
-        }
+        await withCheckedContinuation { waiters.append($0) }
     }
 
     /// Refreshes every `refreshInterval` until `stopTimer()`.

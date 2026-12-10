@@ -32,9 +32,10 @@ struct PopoverView: View {
     }
 
     private func openSettings() {
-        settings.refresh()
+        // One Keychain read per open: the store reuses the settings read.
+        let tokenRead = settings.refresh()
         showingSettings = true
-        Task { await store.settingsOpened() }
+        Task { await store.settingsOpened(tokenRead: tokenRead) }
     }
 
     private var content: some View {
