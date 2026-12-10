@@ -68,7 +68,9 @@ final class AppModel {
         let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient)
         self.tokenStore = tokenStore
         self.store = store
-        self.settings = SettingsViewModel(store: tokenStore) {
+        // Only a live launch reaches SMAppService; every other mode is inert.
+        let loginItem: any LoginItemService = mode == .live ? MainAppLoginItem() : InertLoginItem()
+        self.settings = SettingsViewModel(store: tokenStore, launchAtLogin: LaunchAtLoginModel(service: loginItem)) {
             Task { await store.tokenDidChange() }
         }
     }
