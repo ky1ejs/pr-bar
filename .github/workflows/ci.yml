@@ -10,6 +10,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  readme-screenshot:
+    # Pull requests only, no secrets. Fails a pull request that changes a
+    # file defining how the popover in the README screenshot looks (the list
+    # is VIEW_FILES in scripts/check-screenshot.sh: PopoverView.swift,
+    # PopoverSizing.swift, RowFormatting.swift, PullRequestSection.swift and
+    # PRBarTests/ReadmeScreenshotTests.swift) without changing
+    # docs/screenshots/popover-light.png or popover-dark.png, unless one of its
+    # commits has a "No-Screenshot-Change: <why>" trailer. The fix it names is
+    # scripts/render-screenshot.sh. Full history, so the base, the head and
+    # their merge base are all here.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the README screenshot is current
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-screenshot.sh "$BASE_SHA" "$HEAD_SHA"
+
   build-and-test:
     # macos-26 (arm64) ships Xcode 26.x; pinned below so an image update
     # doesn't change the toolchain under us.

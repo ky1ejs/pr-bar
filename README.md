@@ -2,6 +2,14 @@
 
 PR Bar is a macOS menu bar app that lists your open GitHub pull requests. It shows the pull requests you wrote and the ones waiting on your review, so you can see what needs attention without opening a browser. It only reads from GitHub. It has no Dock icon.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popover-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/popover-light.png">
+  <img width="384" alt="The PR Bar popover. A header reads PR Bar with refresh and settings buttons. The Review requested section lists three pull requests, each with a CI icon (running, passed, failed), a title, an owner/repo#number reference, Review required and an age (40m, 3h, 2d). The Authored by me section lists three more: a draft with checks running, one with checks passed and Approved, and one with checks failed and Changes requested. A Quit PR Bar button is at the bottom." src="docs/screenshots/popover-light.png">
+</picture>
+
+The popover, with invented pull requests. The real one floats below the menu bar on the system's translucent material. The picture is drawn from the app's own views by `scripts/render-screenshot.sh` (see `AGENTS.md`, README screenshot).
+
 It works with github.com only. It does not support GitHub Enterprise Server or other hosts.
 
 ## Requirements
