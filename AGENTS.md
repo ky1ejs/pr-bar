@@ -57,7 +57,7 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -configur
 
 Without `CODE_SIGN_IDENTITY=-`, a Release build fails with `No signing certificate "Developer ID Application" found`.
 
-Releases published before the disk image was added (v0.2.1 and earlier when it was written) have no `.dmg`. Nothing goes back to add one; a run at such a release's commit (a dispatch while `main` is at it) would count it incomplete and replace its zip and appcast with a new build along with the image.
+Releases published before the disk image was added (v0.2.2 and earlier) have no `.dmg`. Nothing goes back to add one; a run at such a release's commit (a dispatch while `main` is at it) would count it incomplete and replace its zip and appcast with a new build along with the image.
 
 ### Disk image
 
