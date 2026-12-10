@@ -35,6 +35,9 @@ final class PullRequestStore {
     @ObservationIgnored private let refreshInterval: Duration
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Told about each load that finishes for the current token, and about
+    /// token changes. The notifications model, in the app.
+    @ObservationIgnored private let observer: (any PullRequestLoadObserving)?
 
     /// The token read last; nil until read. Never logged or shown.
     @ObservationIgnored private var token: String?
@@ -59,13 +62,15 @@ final class PullRequestStore {
         makeClient: @escaping @Sendable (String) -> any PullRequestFetching,
         refreshInterval: Duration = PullRequestStore.defaultRefreshInterval,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        observer: (any PullRequestLoadObserving)? = nil
     ) {
         self.tokenStore = tokenStore
         self.makeClient = makeClient
         self.refreshInterval = refreshInterval
         self.sleep = sleep
         self.now = now
+        self.observer = observer
     }
 
     func state(for section: PullRequestSection) -> SectionState {
@@ -112,6 +117,7 @@ final class PullRequestStore {
                 token = nil
                 tokenState = .missing
                 states = [:]
+                observer?.resetBaseline()
                 return
             }
             token = read
@@ -132,6 +138,7 @@ final class PullRequestStore {
         token = nil
         tokenState = .unknown
         states = [:]
+        observer?.resetBaseline()
         await refresh()
     }
 
@@ -197,6 +204,7 @@ final class PullRequestStore {
             self.token = nil
             tokenState = .missing
             states = [:]
+            observer?.resetBaseline()
             return
         }
         tokenState = .present
@@ -214,17 +222,22 @@ final class PullRequestStore {
         // are stale.
         guard isCurrent(generation) else { return }
 
+        var loaded: [PullRequestSection.ID: SearchResults] = [:]
         for (section, result) in zip(Self.sections, results) {
             var state = self.state(for: section)
             switch result {
             case .success(let results):
-                state.results = SectionState.sorted(results)
+                let sorted = SectionState.sorted(results)
+                state.results = sorted
                 state.phase = .loaded
+                loaded[section.id] = sorted
             case .failure(let error):
                 state.phase = .failed(LoadError(error))
             }
             states[section.id] = state
         }
+        // Only sections that loaded, from a load still current.
+        observer?.pullRequestsLoaded(loaded)
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
