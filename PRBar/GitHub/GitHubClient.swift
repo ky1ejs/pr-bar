@@ -130,20 +130,40 @@ struct GitHubClient: Sendable {
     /// GitHub's minimum wait when it names no time: one minute.
     static let defaultWait: TimeInterval = 60
 
+    /// The longest wait taken from a header: one hour, the length of
+    /// GitHub's primary rate-limit window. A longer value is clamped to it,
+    /// so a bad header can't park the client for days or overflow a `Date`.
+    static let maxWait: TimeInterval = 3600
+
     /// When to try again, following GitHub's documentation: `retry-after`
     /// (seconds) when present; otherwise `x-ratelimit-reset` (epoch seconds),
     /// but only when `x-ratelimit-remaining` is 0, since GitHub sends that
     /// header on every response and it is the primary window's reset;
     /// otherwise one minute from `now`.
+    ///
+    /// A header counts only if it is a finite, non-negative number. The
+    /// result is always after `now` (a date that isn't becomes now plus
+    /// `defaultWait`) and at most `maxWait` after it.
     private static func resetDate(_ response: HTTPURLResponse?, now: Date) -> Date {
-        if let retryAfter = response?.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) {
-            return now.addingTimeInterval(retryAfter)
+        let fallback = now.addingTimeInterval(defaultWait)
+        let candidate: Date
+        if let retryAfter = response?.value(forHTTPHeaderField: "retry-after").flatMap(headerNumber) {
+            candidate = now.addingTimeInterval(min(retryAfter, maxWait))
+        } else if response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0",
+                  let reset = response?.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(headerNumber) {
+            candidate = Date(timeIntervalSince1970: reset)
+        } else {
+            return fallback
         }
-        if response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0",
-           let reset = response?.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init) {
-            return Date(timeIntervalSince1970: reset)
-        }
-        return now.addingTimeInterval(defaultWait)
+        guard candidate > now else { return fallback }
+        return min(candidate, now.addingTimeInterval(maxWait))
+    }
+
+    /// A header value as a number, or nil unless it is finite and not negative.
+    private static func headerNumber(_ value: String) -> TimeInterval? {
+        guard let number = TimeInterval(value.trimmingCharacters(in: .whitespaces)),
+              number.isFinite, number >= 0 else { return nil }
+        return number
     }
 
     /// Decodes a response body. `response` and `now` supply the rate-limit
@@ -163,10 +183,15 @@ struct GitHubClient: Sendable {
             throw .rateLimited(resetAt: resetDate(response, now: now))
         }
         guard let search = envelope.data?.search else {
-            // GitHub documents that a secondary limit can answer HTTP 200
-            // with a message about it, in `errors` or at the top level.
+            // GitHub documents that a rate limit can answer HTTP 200: a
+            // primary limit with `x-ratelimit-remaining: 0`, whatever the
+            // message says, and a secondary limit with a message about it, in
+            // `errors` or at the top level. (GitHub's current documentation
+            // doesn't use the older "abuse detection" wording, so it isn't
+            // matched.)
             let messages = errors.map(\.message) + [envelope.message].compactMap { $0 }
-            if messages.contains(where: { $0.localizedCaseInsensitiveContains("rate limit") }) {
+            if response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0"
+                || messages.contains(where: { $0.localizedCaseInsensitiveContains("rate limit") }) {
                 throw .rateLimited(resetAt: resetDate(response, now: now))
             }
             if !errors.isEmpty {

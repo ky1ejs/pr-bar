@@ -6,11 +6,14 @@ enum GitHubError: Error, Equatable, Sendable {
     /// HTTP 401: the token is missing, wrong, expired or revoked.
     case unauthorized
     /// HTTP 429; HTTP 403 with rate-limit headers or a message about a rate
-    /// limit; or a GraphQL `RATE_LIMITED` error. `resetAt` is when GitHub
-    /// says to try again, if it said.
+    /// limit; a GraphQL `RATE_LIMITED` error; or an HTTP 200 with no search
+    /// results that has `x-ratelimit-remaining: 0` or a message about a rate
+    /// limit. `resetAt` is when to try again: the time GitHub gave, or one
+    /// minute after the response when it gave none or an unusable one. The
+    /// client always sets it, but the type allows nil.
     case rateLimited(resetAt: Date?)
-    /// HTTP 200 with an `errors` array and no search results. Holds each
-    /// error's message. Errors that come with results are returned in
+    /// HTTP 200 with an `errors` array and no search results, and no sign of
+    /// a rate limit (see `rateLimited`). Holds each error's message. Errors that come with results are returned in
     /// `SearchResults.partialErrors` instead.
     case graphQL(messages: [String])
     /// Any other HTTP status that isn't a success.
@@ -30,6 +33,8 @@ extension GitHubError: LocalizedError {
             if let resetAt {
                 "GitHub's rate limit was reached. It resets at \(resetAt.formatted(date: .omitted, time: .shortened))."
             } else {
+                // The client always sets `resetAt`, so this is unreachable
+                // from it; it stays because the type allows nil.
                 "GitHub's rate limit was reached. Try again later."
             }
         case .graphQL(let messages):

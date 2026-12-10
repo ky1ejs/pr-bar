@@ -253,11 +253,11 @@ struct GitHubClientErrorTests {
     @Test func rateLimitedPrimary403() async throws {
         let transport = try StubTransport(
             status: 403,
-            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796001800"],
             fixture: "unauthorized"
         )
         let error = await fetchError(transport)
-        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_001_800)))
     }
 
     @Test func rateLimitedSecondary403() async throws {
@@ -273,7 +273,7 @@ struct GitHubClientErrorTests {
     @Test func rateLimitedSecondary403WithoutRetryAfter() async throws {
         let transport = try StubTransport(
             status: 403,
-            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796001800"],
             fixture: "secondary_rate_limit"
         )
         let error = await fetchError(transport)
@@ -283,7 +283,7 @@ struct GitHubClientErrorTests {
     @Test func retryAfterBeatsResetHeader() async throws {
         let transport = try StubTransport(
             status: 403,
-            headers: ["Retry-After": "120", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796892103"],
+            headers: ["Retry-After": "120", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796001800"],
             fixture: "secondary_rate_limit"
         )
         let error = await fetchError(transport)
@@ -293,7 +293,7 @@ struct GitHubClientErrorTests {
     @Test func rateLimited429WithRemainingAboveZeroWaitsAMinute() async throws {
         let transport = try StubTransport(
             status: 429,
-            headers: ["x-ratelimit-remaining": "4990", "x-ratelimit-reset": "1796892103"],
+            headers: ["x-ratelimit-remaining": "4990", "x-ratelimit-reset": "1796001800"],
             fixture: "unauthorized"
         )
         let error = await fetchError(transport)
@@ -303,11 +303,11 @@ struct GitHubClientErrorTests {
     @Test func rateLimited429WithRemainingZeroUsesResetHeader() async throws {
         let transport = try StubTransport(
             status: 429,
-            headers: ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796892103"],
+            headers: ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796001800"],
             fixture: "unauthorized"
         )
         let error = await fetchError(transport)
-        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_001_800)))
     }
 
     @Test func rateLimited429WithRemainingZeroAndNoResetWaitsAMinute() async throws {
@@ -330,7 +330,7 @@ struct GitHubClientErrorTests {
     /// The reset header is the primary window's unless remaining is 0.
     @Test func rateLimitedGraphQLErrorWithRemainingAboveZeroWaitsAMinute() async throws {
         let transport = try StubTransport(
-            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796001800"],
             fixture: "graphql_rate_limited"
         )
         let error = await fetchError(transport)
@@ -356,7 +356,7 @@ struct GitHubClientErrorTests {
     /// REST-style body: a top-level `message`.
     @Test func secondaryLimitOn200TopLevelMessage() async throws {
         let transport = try StubTransport(
-            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796001800"],
             fixture: "secondary_rate_limit"
         )
         let error = await fetchError(transport)
@@ -365,11 +365,11 @@ struct GitHubClientErrorTests {
 
     @Test func secondaryLimitOn200TopLevelMessageWithRemainingZeroUsesResetHeader() async throws {
         let transport = try StubTransport(
-            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796001800"],
             fixture: "secondary_rate_limit"
         )
         let error = await fetchError(transport)
-        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_001_800)))
     }
 
     /// A 200 that has `data.search` is a result, even if an error mentions
@@ -390,13 +390,114 @@ struct GitHubClientErrorTests {
         }
     }
 
+    // MARK: Unusable header values
+
+    /// `retry-after` values that aren't finite and non-negative are ignored,
+    /// so the wait is one minute.
+    @Test(arguments: ["-30", "nan", "inf", "-inf", "abc", "0"])
+    func unusableRetryAfterWaitsAMinute(value: String) async throws {
+        let transport = try StubTransport(status: 403, headers: ["Retry-After": value], fixture: "secondary_rate_limit")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
+    }
+
+    /// The upper bound is one hour, GitHub's primary window.
+    @Test(arguments: ["1e12", "86400", "3601"])
+    func hugeRetryAfterIsClampedToAnHour(value: String) async throws {
+        let transport = try StubTransport(status: 403, headers: ["Retry-After": value], fixture: "secondary_rate_limit")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(3600)))
+    }
+
+    @Test func retryAfterOfAnHourIsKept() async throws {
+        let transport = try StubTransport(status: 403, headers: ["Retry-After": "3600"], fixture: "secondary_rate_limit")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(3600)))
+    }
+
+    /// A reset in the past (clock skew) or equal to now waits a minute.
+    @Test(arguments: ["1795999000", "1796000000"])
+    func resetNotAfterNowWaitsAMinute(value: String) async throws {
+        let transport = try StubTransport(
+            status: 403,
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": value],
+            fixture: "unauthorized"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
+    }
+
+    @Test(arguments: ["-5", "nan", "inf", "junk"])
+    func unusableResetWaitsAMinute(value: String) async throws {
+        let transport = try StubTransport(
+            status: 403,
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": value],
+            fixture: "unauthorized"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
+    }
+
+    @Test func hugeResetIsClampedToAnHour() async throws {
+        let transport = try StubTransport(
+            status: 403,
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1e12"],
+            fixture: "unauthorized"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(3600)))
+    }
+
+    /// The same rules apply on the HTTP 200 path.
+    @Test func negativeRetryAfterOn200WaitsAMinute() async throws {
+        let transport = try StubTransport(headers: ["Retry-After": "-30"], fixture: "graphql_rate_limited")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
+    }
+
+    // MARK: Primary limit on HTTP 200
+
+    /// GitHub documents a primary limit as HTTP 200 with
+    /// `x-ratelimit-remaining: 0`; the message needn't say "rate limit".
+    @Test func primaryLimitOn200WithUnrelatedMessage() async throws {
+        let transport = try StubTransport(
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796001800"],
+            fixture: "graphql_api_limit_reached"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_001_800)))
+    }
+
+    @Test func primaryLimitOn200WithTopLevelMessageOnly() async throws {
+        let body = Data(#"{"message":"API limit reached for this token"}"#.utf8)
+        let transport = StubTransport(.response(status: 200, headers: ["X-RateLimit-Remaining": "0"], body: body))
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
+    }
+
+    /// With requests left, the same body is an ordinary GraphQL error.
+    @Test func unrelatedMessageWithRemainingAboveZeroIsGraphQLError() async throws {
+        let transport = try StubTransport(
+            headers: ["X-RateLimit-Remaining": "4990"], fixture: "graphql_api_limit_reached"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .graphQL(messages: ["API limit reached for this token"]))
+    }
+
+    /// Results win over the header, as with a rate-limit message.
+    @Test func remainingZeroWithSearchDataKeepsResults() async throws {
+        let transport = try StubTransport(headers: ["X-RateLimit-Remaining": "0"], fixture: "search_empty")
+        let results = try await GitHubClient(token: token, transport: transport, now: { now }).fetch(.authored)
+        #expect(results.pullRequests.isEmpty)
+    }
+
     @Test func rateLimitedGraphQLErrorUsesResetHeader() async throws {
         let transport = try StubTransport(
-            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796892103"],
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796001800"],
             fixture: "graphql_rate_limited"
         )
         let error = await fetchError(transport)
-        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_001_800)))
     }
 
     @Test func graphQLErrors() async throws {
