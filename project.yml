@@ -1,0 +1,84 @@
+name: PRBar
+options:
+  bundleIdPrefix: dev.kylejs
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  # Every build setting is spelled out below rather than taken from
+  # xcodegen's presets, so the project is the same whichever xcodegen
+  # install generates it (some installs can't find their presets).
+  settingPresets: none
+settings:
+  base:
+    SDKROOT: macosx
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_VERSION: "6.0"
+    PRODUCT_NAME: $(TARGET_NAME)
+    ALWAYS_SEARCH_USER_PATHS: NO
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    COMBINE_HIDPI_IMAGES: YES
+    COPY_PHASE_STRIP: NO
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    GCC_NO_COMMON_BLOCKS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # Ad hoc signing, no team.
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+  configs:
+    Debug:
+      DEBUG_INFORMATION_FORMAT: dwarf
+      ENABLE_TESTABILITY: YES
+      GCC_OPTIMIZATION_LEVEL: "0"
+      GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "DEBUG=1"]
+      ONLY_ACTIVE_ARCH: YES
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+    Release:
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      ENABLE_NS_ASSERTIONS: NO
+      SWIFT_COMPILATION_MODE: wholemodule
+      SWIFT_OPTIMIZATION_LEVEL: -O
+targets:
+  PRBar:
+    type: application
+    platform: macOS
+    sources:
+      - PRBar
+    info:
+      path: PRBar/Info.plist
+      properties:
+        CFBundleDisplayName: PR Bar
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSUIElement: true
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.prbar
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+  PRBarTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - PRBarTests
+    dependencies:
+      - target: PRBar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.prbar.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PRBar.app/Contents/MacOS/PRBar
+        BUNDLE_LOADER: $(TEST_HOST)
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]
+schemes:
+  PRBar:
+    build:
+      targets:
+        PRBar: all
+        PRBarTests: [test]
+    test:
+      targets:
+        - PRBarTests
