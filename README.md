@@ -1,3 +1,164 @@
 # pr-bar
 
-A native macOS menu bar app that lists your open GitHub pull requests.
+PR Bar is a macOS menu bar app that lists your open GitHub pull requests. It shows the pull requests you wrote and the ones waiting on your review, so you can see what needs attention without opening a browser. It only reads from GitHub. It has no Dock icon.
+
+It works with github.com only. It does not support GitHub Enterprise Server or other hosts.
+
+## Requirements
+
+To run the app: macOS 14 or later, and a GitHub personal access token (see [Create a token](#create-a-token)).
+
+To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI builds with Xcode 26.6 on macOS 26, and the project must also build with Xcode 27.1. CI pins xcodegen 2.49.0. Older local installs also work: `AGENTS.md` records that 2.44.1 generates a project that differs only in metadata and still builds and tests.
+
+## Install a release
+
+Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.0.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. It is ad hoc signed and not notarized.
+
+A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds, tests and signs the app, then tags and publishes it. `AGENTS.md` has the details under Releasing.
+
+1. Download the zip from the releases page and unzip it (Safari may do this for you).
+2. Move `PRBar.app` to your Applications folder.
+3. Open `PRBar.app`. macOS blocks it, because the app is ad hoc signed and not notarized. The wording of the alert depends on the macOS version. Close the alert. Do not choose Move to Trash.
+4. **macOS 14:** in Finder, Control-click (or right-click) `PRBar.app` and choose Open from the shortcut menu, then click Open in the dialog. Do not start the app from Launchpad, which has no shortcut menu.
+5. **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. macOS may then ask you to confirm and to enter your login password; the exact prompts depend on the macOS version.
+
+macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
+
+PR Bar's icon appears in the menu bar. Click it, click the gear icon, and paste a token.
+
+## Create a token
+
+PR Bar signs in with a personal access token that you paste into its settings. It asks GitHub's GraphQL API for pull requests matching `is:pr is:open author:@me archived:false` and `is:pr is:open review-requested:@me archived:false`. For each result it reads the title, URL, draft flag, creation and update times, review decision, repository name, author, and the combined status of the latest commit. It never writes to GitHub.
+
+Create the token under GitHub, Settings, Developer settings, Personal access tokens.
+
+**Classic token.** Its scopes are documented, so this is the recommended option. No token was tested against GitHub while writing this section.
+
+- For public repositories only, select `public_repo`, which is what GitHub's GraphQL guide names for public repositories. It also grants write access to public repositories. A token with no scopes has read-only access to public information and may be enough, but that is not confirmed for the queries PR Bar makes.
+- For private repositories, select `repo`. It is broad: it grants read and write access to code, commit statuses and more. PR Bar only reads, but classic tokens have no read-only scope for private repositories, so `repo` is the smallest scope that reaches them.
+- No other scope is needed.
+
+A classic token is not tied to one owner: it can reach repositories across your account and organizations, within its scopes. An organization can still hide its repositories from the token until it is authorized for SAML single sign-on (below), and an organization can restrict classic tokens altogether.
+
+**Fine-grained token.** Choose a resource owner. A token has one resource owner, and it can read private repositories only for that owner. It always has read-only access to public repositories on GitHub. To see private pull requests from several organizations with one token, use a classic token. Give the token access to the repositories you want, and set these repository permissions to read-only:
+
+- Pull requests
+- Commit statuses
+
+GitHub always adds read access to Metadata. Fine-grained tokens have no Checks permission, and GitHub lists calling the Checks API with a fine-grained token as unsupported. The CI icon may therefore show only commit statuses, or "No checks". If the owner is an organization that requires approval for tokens, the token reads only public resources until an organization admin approves it.
+
+**Organizations with SAML single sign-on.** A classic token must be authorized for each such organization: on the token's row in GitHub's token settings, click Configure SSO, then Authorize next to the organization. Fine-grained tokens are authorized when you create them. Until a token is authorized, GitHub hides that organization's pull requests, and PR Bar says so (see [Partial results](#partial-results)).
+
+GitHub's documentation does not say which fine-grained permissions the GraphQL `search` query and `statusCheckRollup` need. Fine-grained tokens are therefore not confirmed to work with PR Bar. If you use one and the CI icon always says "No checks", or pull requests are missing, create a classic token instead.
+
+## Using the app
+
+Click the menu bar item to open the popover. It shows two sections, in this order:
+
+1. **Review requested**: open pull requests where your review is requested.
+2. **Authored by me**: open pull requests you wrote.
+
+Each section has a count beside its title. Each section shows at most 50 pull requests, most recently updated first. Archived repositories are left out.
+
+Each row shows:
+
+- A CI icon: passed, failed, running, or no checks. This is the combined status of the latest commit.
+- The title, up to two lines.
+- The repository and number, as `owner/repo#123`.
+- A Draft tag, when the pull request is a draft.
+- The review state: Approved, Changes requested, or Review required. Nothing is shown when GitHub reports no review decision.
+- The age since the pull request was opened: `now`, then minutes (`5m`), hours, days, weeks (from 2 weeks), months (from 60 days) and years (from 365 days).
+
+Click a row to open the pull request in your browser. Use the refresh button to reload, and the gear button for settings. The Quit PR Bar button (or Command-Q while the popover is open) quits the app.
+
+### Menu bar count
+
+The menu bar item shows an icon. Beside it is the number of pull requests in Review requested, from the last successful load. The number is capped at `99+`. Nothing is shown beside the icon when the count is zero, when nothing has loaded yet, or when there is no token. Draft pull requests count. Pull requests that GitHub hid from the results do not.
+
+### Refresh
+
+PR Bar loads both sections at launch, every 5 minutes, when you open the popover, and when you click refresh. Opening the popover again within 10 seconds of the last refresh does not refresh again. Saving or removing a token reloads at once. Only one refresh runs at a time.
+
+If a refresh fails, the last loaded list stays on screen with a note above it. The app does not refresh while it is not running; there is no background service.
+
+### Messages
+
+- No token: "Add a GitHub personal access token in Settings to see your pull requests."
+- Token rejected (HTTP 401): says the token may have expired or been revoked, and offers Open Settings.
+- Rate limit: says the limit was reached and when to try again. The time comes from GitHub's `retry-after` or `x-ratelimit-reset` header, or is one minute later when GitHub gives none.
+- No connection: "Can't reach GitHub. Check your internet connection."
+- Any other error: "Couldn't load pull requests." with a short description. The description never contains the token.
+- Empty sections: "No pull requests are waiting on your review." and "You have no open pull requests."
+
+### Partial results
+
+GitHub can return some results and an error for the rest. When that happens, PR Bar lists what it got and shows a note that some pull requests are hidden. If GitHub's error mentions SAML, the note says an organization requires SAML single sign-on and the token isn't authorized for it. Authorize the token for that organization on GitHub. Hidden pull requests are not counted in the menu bar.
+
+### Notifications
+
+PR Bar posts a notification in two cases:
+
+- **Review requested**: a pull request appears in Review requested that was not there at the previous load. If it leaves the list and comes back, you are notified again.
+- **Checks failed**: an authored pull request's CI status changes to failed. A failure that stays does not notify again. If it passes and then fails again, you are notified again.
+
+The notification shows the repository, number and title. Click it to open the pull request.
+
+Rules and limits, from `PRBar/Notifications/NotificationTracker.swift`:
+
+- The first load after launch or after a token change notifies nothing. It only records what is there. Changes that happen while the app is closed are not notified.
+- A section that fails to load notifies nothing and keeps its previous record. The other section is still compared.
+- Hidden pull requests (see Partial results) are treated as not there. A pull request that is hidden in one load and shown in the next counts as new and notifies.
+- A full page is 50 results as GitHub returned them, including any it returned as null or that are not pull requests. A full page may not be the whole list, so absence from it does not count as leaving. A pull request that really leaves and comes back while the list stays full does not notify again. The first load below a full page resets the record to what it shows. A pull request beyond the first 50 notifies the first time it is shown, however long it has been in the list.
+
+Notifications are on by default. The setting is the "Notify about review requests and failed checks" switch in settings. Turning it off stops notifications, and changes that happen while it is off are not notified when you turn it back on. macOS asks for permission the first time there is something to post, not at launch. If you refuse, or notifications are off for PR Bar in System Settings, the switch stays on and settings shows a note to allow them under Notifications.
+
+### Launch at login
+
+The "Launch at login" switch in settings registers PR Bar as a login item with `SMAppService`. The switch follows the status macOS reports. If macOS needs your approval, the switch shows on, and settings says "Allow PR Bar in System Settings to finish turning this on." An Open System Settings button opens the Login Items pane. If registering or unregistering fails, settings shows "Couldn't turn on launch at login." or "Couldn't turn off launch at login."
+
+### Settings
+
+Click the gear in the popover. Settings has:
+
+- A token field. Press Return or click Save to store the token, and Remove to delete it. A line says whether a token is stored. The field never shows the stored token.
+- The launch at login switch.
+- The notifications switch.
+
+Click Done to go back to the lists.
+
+### Where the token is stored
+
+The token is stored in the macOS Keychain, as a generic password item with service `dev.kylejs.prbar` and account `github-token`. It is not written to `UserDefaults`, files or logs. It is sent only in the `Authorization` header of requests to `https://api.github.com/graphql`. The notifications setting is stored in `UserDefaults`.
+
+**Keychain.** The token is in your login keychain. It is not synced to iCloud. PR Bar is ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. If it asks, enter your login password and click Always Allow. Signing with a stable identity is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 this way is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
+
+## Build from source
+
+You need Xcode and xcodegen (see [Requirements](#requirements)). From a clone:
+
+```sh
+git clone https://github.com/ky1ejs/pr-bar.git
+cd pr-bar
+xcodegen generate
+xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'platform=macOS' -derivedDataPath build/DerivedData build
+```
+
+`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS does not show the unidentified-developer warning described in [Install a release](#install-a-release); that warning applies to a downloaded release.
+
+To run it, either open the app from the command line:
+
+```sh
+open build/DerivedData/Build/Products/Release/PRBar.app
+```
+
+or run `open PRBar.xcodeproj` and press Run in Xcode.
+
+To build and run the tests:
+
+```sh
+xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destination 'platform=macOS' build test
+```
+
+## Development
+
+`AGENTS.md` has the project layout, the build and test command CI runs, the xcodegen guidance, how releases are made, and the constraints (Swift and SwiftUI only, no third-party dependencies, the token only in the Keychain). Change `project.yml`, not the generated project.
