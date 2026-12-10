@@ -21,7 +21,7 @@ struct MenuBarLabelTests {
 /// The tests run inside the app (TEST_HOST), so `Bundle.main` is PRBar.app.
 struct AppBundleTests {
     @Test func bundleIdentifier() {
-        #expect(Bundle.main.bundleIdentifier == "com.kylejs.prbar")
+        #expect(Bundle.main.bundleIdentifier == "dev.kylejs.prbar")
     }
 
     @Test func hasNoDockIcon() {

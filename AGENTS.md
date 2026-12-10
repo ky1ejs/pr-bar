@@ -15,7 +15,7 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 ## Layout
 
-- `project.yml`: xcodegen spec. App target `PRBar` (bundle ID `com.kylejs.prbar`, `LSUIElement = YES`, ad hoc signed with `CODE_SIGN_IDENTITY = "-"`, no team) and unit test target `PRBarTests`, hosted in the app.
+- `project.yml`: xcodegen spec. App target `PRBar` (bundle ID `dev.kylejs.prbar`, `LSUIElement = YES`, ad hoc signed with `CODE_SIGN_IDENTITY = "-"`, no team) and unit test target `PRBarTests`, hosted in the app.
 - `PRBar/`: app sources. `PRBarApp.swift` is the entry point: a `MenuBarExtra` with `.menuBarExtraStyle(.window)`.
 - `PRBarTests/`: unit tests, written with Swift Testing.
 - `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`.

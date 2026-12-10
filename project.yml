@@ -1,6 +1,6 @@
 name: PRBar
 options:
-  bundleIdPrefix: com.kylejs
+  bundleIdPrefix: dev.kylejs
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -56,7 +56,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kylejs.prbar
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.prbar
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
   PRBarTests:
@@ -68,7 +68,7 @@ targets:
       - target: PRBar
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kylejs.prbar.tests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.prbar.tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/PRBar.app/Contents/MacOS/PRBar
         BUNDLE_LOADER: $(TEST_HOST)
