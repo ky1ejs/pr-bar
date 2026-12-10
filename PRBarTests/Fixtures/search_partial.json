@@ -1,0 +1,39 @@
+{
+  "data": {
+    "search": {
+      "nodes": [
+        null,
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwDOAAAAAc5bbbb1",
+          "number": 12,
+          "title": "Readable pull request",
+          "url": "https://github.com/open-org/tools/pull/12",
+          "isDraft": false,
+          "createdAt": "2026-12-02T10:00:00Z",
+          "updatedAt": "2026-12-09T11:00:00Z",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "repository": { "nameWithOwner": "open-org/tools" },
+          "author": { "login": "octocat" },
+          "commits": {
+            "nodes": [
+              { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue"
+        }
+      ]
+    }
+  },
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": ["search", "nodes", 0],
+      "extensions": { "saml_failure": true },
+      "locations": [{ "line": 3, "column": 5 }],
+      "message": "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."
+    }
+  ]
+}

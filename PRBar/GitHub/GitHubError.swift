@@ -5,10 +5,13 @@ import Foundation
 enum GitHubError: Error, Equatable, Sendable {
     /// HTTP 401: the token is missing, wrong, expired or revoked.
     case unauthorized
-    /// HTTP 403 or 429 with rate-limit headers, or a GraphQL `RATE_LIMITED`
-    /// error. `resetAt` is when GitHub says to try again, if it said.
+    /// HTTP 429; HTTP 403 with rate-limit headers or a message about a rate
+    /// limit; or a GraphQL `RATE_LIMITED` error. `resetAt` is when GitHub
+    /// says to try again, if it said.
     case rateLimited(resetAt: Date?)
-    /// HTTP 200 with an `errors` array. Holds each error's message.
+    /// HTTP 200 with an `errors` array and no search results. Holds each
+    /// error's message. Errors that come with results are returned in
+    /// `SearchResults.partialErrors` instead.
     case graphQL(messages: [String])
     /// Any other HTTP status that isn't a success.
     case httpStatus(Int)

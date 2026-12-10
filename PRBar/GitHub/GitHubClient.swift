@@ -20,13 +20,15 @@ struct GitHubClient: Sendable {
         self.endpoint = endpoint
     }
 
-    func fetch(_ section: PullRequestSection) async throws(GitHubError) -> [PullRequest] {
+    func fetch(_ section: PullRequestSection) async throws(GitHubError) -> SearchResults {
         try await search(section.searchQuery)
     }
 
     /// Runs one GraphQL `search` (`type: ISSUE`, first 50) and returns the
-    /// pull requests in it, skipping any other kind of result.
-    func search(_ searchQuery: String) async throws(GitHubError) -> [PullRequest] {
+    /// pull requests in it, skipping any other kind of result and any result
+    /// GitHub couldn't read. Errors that came with usable results are in
+    /// `SearchResults.partialErrors`; it throws only when there are none.
+    func search(_ searchQuery: String) async throws(GitHubError) -> SearchResults {
         let request = makeRequest(searchQuery: searchQuery)
 
         let data: Data
@@ -37,8 +39,8 @@ struct GitHubClient: Sendable {
             throw .transport(Self.describe(error))
         }
 
-        try Self.checkStatus(response)
-        return try Self.decode(data)
+        try Self.checkStatus(response, body: data)
+        return try Self.decode(data, response: response)
     }
 
     func makeRequest(searchQuery: String) -> URLRequest {
@@ -81,7 +83,7 @@ struct GitHubClient: Sendable {
 
     // MARK: - Responses
 
-    private static func checkStatus(_ response: HTTPURLResponse) throws(GitHubError) {
+    private static func checkStatus(_ response: HTTPURLResponse, body: Data) throws(GitHubError) {
         let status = response.statusCode
         switch status {
         case 200..<300:
@@ -89,7 +91,7 @@ struct GitHubClient: Sendable {
         case 401:
             throw .unauthorized
         case 403, 429:
-            if status == 429 || hasRateLimitHeaders(response) {
+            if status == 429 || hasRateLimitHeaders(response) || mentionsRateLimit(body) {
                 throw .rateLimited(resetAt: resetDate(response))
             }
             throw .httpStatus(status)
@@ -105,6 +107,16 @@ struct GitHubClient: Sendable {
             || response.value(forHTTPHeaderField: "retry-after") != nil
     }
 
+    /// A secondary rate limit doesn't always send `retry-after`, and leaves
+    /// `x-ratelimit-remaining` above 0. GitHub's message then says that a
+    /// secondary rate limit was hit.
+    private static func mentionsRateLimit(_ body: Data) -> Bool {
+        guard let payload = try? JSONDecoder().decode(MessagePayload.self, from: body) else {
+            return false
+        }
+        return payload.message.localizedCaseInsensitiveContains("rate limit")
+    }
+
     private static func resetDate(_ response: HTTPURLResponse) -> Date? {
         if let retryAfter = response.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) {
             return Date(timeIntervalSinceNow: retryAfter)
@@ -115,7 +127,9 @@ struct GitHubClient: Sendable {
         return nil
     }
 
-    static func decode(_ data: Data) throws(GitHubError) -> [PullRequest] {
+    /// Decodes a response body. `response` supplies the rate-limit reset
+    /// time for a GraphQL `RATE_LIMITED` error.
+    static func decode(_ data: Data, response: HTTPURLResponse? = nil) throws(GitHubError) -> SearchResults {
         let envelope: ResponseEnvelope
         do {
             let decoder = JSONDecoder()
@@ -125,16 +139,21 @@ struct GitHubClient: Sendable {
             throw .decoding(describe(error))
         }
 
-        if let errors = envelope.errors, !errors.isEmpty {
-            if errors.contains(where: { $0.type == "RATE_LIMITED" }) {
-                throw .rateLimited(resetAt: nil)
-            }
-            throw .graphQL(messages: errors.map(\.message))
+        let errors = envelope.errors ?? []
+        if errors.contains(where: { $0.type == "RATE_LIMITED" }) {
+            throw .rateLimited(resetAt: response.flatMap(resetDate))
         }
         guard let search = envelope.data?.search else {
+            if !errors.isEmpty {
+                throw .graphQL(messages: errors.map(\.message))
+            }
             throw .decoding("The response has no data.")
         }
-        return search.nodes.compactMap { $0?.pullRequest }
+        // A result GitHub couldn't read is a null node; compactMap drops it.
+        return SearchResults(
+            pullRequests: search.nodes.compactMap { $0?.pullRequest },
+            partialErrors: errors.map { PartialError(type: $0.type, message: $0.message) }
+        )
     }
 
     /// A short description of an underlying error. The request's headers
@@ -174,6 +193,10 @@ private struct RequestBody: Encodable {
 private struct ResponseEnvelope: Decodable {
     let data: ResponseData?
     let errors: [GraphQLErrorPayload]?
+}
+
+private struct MessagePayload: Decodable {
+    let message: String
 }
 
 private struct GraphQLErrorPayload: Decodable {

@@ -67,8 +67,10 @@ private func date(_ iso: String) -> Date {
 struct GitHubClientDecodingTests {
     @Test func decodesFullResponse() async throws {
         let transport = try StubTransport(fixture: "search_full")
-        let prs = try await GitHubClient(token: token, transport: transport).fetch(.authored)
+        let results = try await GitHubClient(token: token, transport: transport).fetch(.authored)
+        let prs = results.pullRequests
 
+        #expect(!results.isPartial)
         #expect(prs.count == 4)
         #expect(prs[0] == PullRequest(
             id: "PR_kwDOAAAAAc5aaaa1",
@@ -93,13 +95,13 @@ struct GitHubClientDecodingTests {
     }
 
     @Test func skipsNonPullRequestNodes() async throws {
-        let prs = try GitHubClient.decode(try Fixture.data("search_full"))
+        let prs = try GitHubClient.decode(try Fixture.data("search_full")).pullRequests
         // The fixture has five nodes; one is an Issue.
         #expect(prs.map(\.number) == [101, 7, 3, 42])
     }
 
     @Test func pullRequestWithNoChecks() throws {
-        let pr = try #require(try GitHubClient.decode(try Fixture.data("search_full")).last)
+        let pr = try #require(try GitHubClient.decode(try Fixture.data("search_full")).pullRequests.last)
         #expect(pr.number == 42)
         #expect(pr.ciStatus == .none)
         #expect(pr.reviewState == .none)
@@ -113,14 +115,40 @@ struct GitHubClientDecodingTests {
             "updatedAt":"2026-12-01T00:00:00Z","reviewDecision":null,"repository":{"nameWithOwner":"a/b"},
             "author":{"login":"a"},"commits":{"nodes":[]}}]}}}
             """
-        let prs = try GitHubClient.decode(Data(json.utf8))
+        let prs = try GitHubClient.decode(Data(json.utf8)).pullRequests
         #expect(prs.first?.ciStatus == CIStatus.none)
     }
 
     @Test func emptyResults() async throws {
         let transport = try StubTransport(fixture: "search_empty")
-        let prs = try await GitHubClient(token: token, transport: transport).fetch(.reviewRequested)
-        #expect(prs.isEmpty)
+        let results = try await GitHubClient(token: token, transport: transport).fetch(.reviewRequested)
+        #expect(results.pullRequests.isEmpty)
+        #expect(!results.isPartial)
+    }
+
+    /// GitHub sends `data` and `errors` together when it can't read some
+    /// results, such as a PR in an org with SAML SSO the token isn't
+    /// authorized for. The readable PRs come back; the error is kept.
+    @Test func partialResponseKeepsReadablePullRequests() async throws {
+        let transport = try StubTransport(fixture: "search_partial")
+        let results = try await GitHubClient(token: token, transport: transport).fetch(.authored)
+
+        #expect(results.pullRequests.map(\.number) == [12])
+        #expect(results.pullRequests.first?.repository == "open-org/tools")
+        #expect(results.pullRequests.first?.ciStatus == .success)
+        #expect(results.isPartial)
+        #expect(results.partialErrors == [PartialError(
+            type: "FORBIDDEN",
+            message: "Resource protected by organization SAML enforcement. "
+                + "You must grant your Personal Access token access to this organization."
+        )])
+    }
+
+    @Test func errorsWithNullSearchAreGraphQLError() throws {
+        let json = #"{"data":{"search":null},"errors":[{"type":"FORBIDDEN","message":"No access."}]}"#
+        #expect(throws: GitHubError.graphQL(messages: ["No access."])) {
+            try GitHubClient.decode(Data(json.utf8))
+        }
     }
 }
 
@@ -239,6 +267,18 @@ struct GitHubClientErrorTests {
         #expect(resetAt != nil)
     }
 
+    /// A secondary rate limit may come with no `retry-after` and with
+    /// `x-ratelimit-remaining` above 0; only the message says so.
+    @Test func rateLimitedSecondary403WithoutRetryAfter() async throws {
+        let transport = try StubTransport(
+            status: 403,
+            headers: ["X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "1796892103"],
+            fixture: "secondary_rate_limit"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
+    }
+
     @Test func rateLimited429() async throws {
         let transport = try StubTransport(status: 429, headers: ["x-ratelimit-remaining": "0"], fixture: "unauthorized")
         let error = await fetchError(transport)
@@ -254,6 +294,15 @@ struct GitHubClientErrorTests {
     @Test func rateLimitedGraphQLError() async throws {
         let error = await fetchError(try StubTransport(fixture: "graphql_rate_limited"))
         #expect(error == .rateLimited(resetAt: nil))
+    }
+
+    @Test func rateLimitedGraphQLErrorUsesResetHeader() async throws {
+        let transport = try StubTransport(
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796892103"],
+            fixture: "graphql_rate_limited"
+        )
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: Date(timeIntervalSince1970: 1_796_892_103)))
     }
 
     @Test func graphQLErrors() async throws {
@@ -297,6 +346,7 @@ struct GitHubClientErrorTests {
         let transports: [StubTransport] = [
             try StubTransport(status: 401, fixture: "unauthorized"),
             try StubTransport(status: 403, headers: ["Retry-After": "60"], fixture: "unauthorized"),
+            try StubTransport(status: 403, fixture: "secondary_rate_limit"),
             try StubTransport(fixture: "graphql_rate_limited"),
             try StubTransport(fixture: "graphql_error"),
             try StubTransport(status: 500, fixture: "search_empty"),
