@@ -86,18 +86,21 @@ The README shows the popover, rendered from invented pull requests, in light and
 - The clock: rows show their age, and the popover reads the real clock. Each pull request is opened a fixed time before the render, in the middle of its age's range ("3h" for 3 hours 30 minutes), and the test checks every age text, so the image does not depend on when it runs. Two runs on one Mac give byte-identical PNGs. Another macOS version, font or accessibility setting (Increase Contrast, Reduce Transparency) can change pixels, which is why CI never compares them.
 - What it does not show: the popover's window (its translucent material, shadow and arrow to the menu bar) is drawn by the system around the view, so the picture puts the content on a plain rounded card in the window background colour. Hover highlights and the refresh spinner are not shown.
 
-CI's `readme-screenshot` job (`scripts/check-screenshot.sh BASE HEAD`, pull requests only) fails a pull request that changes a view-defining file without changing either PNG, and its error names `scripts/render-screenshot.sh`. View-defining files are exactly the files that decide what the picture shows, the `VIEW_FILES` list in the script:
+CI's `readme-screenshot` job (`scripts/check-screenshot.sh BASE HEAD`, pull requests only) checks the pull request's commits, from the merge base of BASE and HEAD to HEAD. View-defining files are exactly the files that decide what the picture shows, the `VIEW_FILES` list in the script:
 
 - `PRBar/PullRequests/PopoverView.swift`, `PopoverSizing.swift` and `RowFormatting.swift` (the views, their size, and the rows' text, symbols and colours)
+- `PRBar/PullRequests/PullRequestStore.swift` (the order of the sections) and `SectionState.swift` (the order of the rows)
 - `PRBar/GitHub/PullRequestSection.swift` (the section titles)
 - `PRBarTests/ReadmeScreenshotTests.swift` (the picture's data and card)
 
-Files whose views are not in the picture (`SettingsView.swift`, `MenuBarLabel.swift`, `PRBarApp.swift`) are left out, so the rule never asks for a regeneration that cannot change the image. Change the list in the script and the comment in `ci.yml` together.
-
-A change to a view-defining file that has no visual effect (a comment, a rename, logic the picture doesn't reach), or one whose regenerated PNGs come out identical, passes with this trailer in any commit of the pull request, saying why:
+The rule: if no view-defining file differs between the merge base and HEAD, it passes. Otherwise every commit of the pull request that changes a view-defining file must be covered: that commit itself, or a later commit of the pull request (one that has it as an ancestor), either changes `docs/screenshots/popover-light.png` or `popover-dark.png`, or carries this trailer, saying why the change has no visual effect:
 
 ```
 No-Screenshot-Change: renames a private helper only
 ```
 
-Put it in the last paragraph of the commit message, with the other trailers. It is read from the commits, not the PR description, because editing a description does not re-run CI; to add it later, push an empty commit (`git commit --allow-empty`) that carries it.
+A screenshot change or a trailer covers its own commit and the ones before it, never a view change pushed after it. So a view-defining change made after the screenshot was regenerated fails until the screenshot is regenerated again or a trailer is added on or after it; if regenerating gives identical PNGs (git then sees no change), use the trailer. The error lists the uncovered commits and names `scripts/render-screenshot.sh`.
+
+Put the trailer in the last paragraph of the commit message, with the other trailers. To add it later, push an empty commit (`git commit --allow-empty`) that carries it: it covers everything before it. It is read from the commits, not the PR description, because editing a description does not re-run CI. Squashing or rebasing the branch yourself is fine as long as the trailer stays in the last paragraph of a commit at or after the view change; squashing joins the commits' messages, so a trailer from any but the last of them ends up mid-message and stops counting; move it to the end. How the merge into `main` is done does not matter: the check runs on the pull request's commits, not on `main`.
+
+Files whose views are not in the picture (`SettingsView.swift`, `MenuBarLabel.swift`, `PRBarApp.swift`) and data types that don't change how it looks (`PullRequest.swift`, `SearchResults.swift`) are left out, so the rule doesn't ask for a regeneration that cannot change the image. `PullRequestStore.swift` and `SectionState.swift` are mostly loading logic, so changes to them usually need the trailer; they are in the list because one line in each (`sections`, `sorted(_:)`) reorders the picture. Keep the list in the script, the comment in `ci.yml` and this section identical.
