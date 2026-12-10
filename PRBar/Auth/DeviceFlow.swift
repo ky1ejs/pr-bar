@@ -36,7 +36,8 @@ struct DeviceFlow: Sendable {
     static let slowDownIncrement: Duration = .seconds(5)
 
     /// The interval used when GitHub's is missing or not positive: the
-    /// default in RFC 8628, section 3.2. GitHub documents that it sends one.
+    /// default in RFC 8628, section 3.2, where `interval` is optional.
+    /// GitHub documents that it sends one.
     static let defaultInterval: Duration = .seconds(5)
 
     private let clientID: String
@@ -95,7 +96,7 @@ struct DeviceFlow: Sendable {
         } catch {
             throw .decoding(Self.describe(error, in: "device code response"))
         }
-        let interval: Duration = body.interval > 0 ? .seconds(body.interval) : Self.defaultInterval
+        let interval: Duration = body.interval.map { $0 > 0 ? .seconds($0) : Self.defaultInterval } ?? Self.defaultInterval
         return DeviceAuthorization(
             deviceCode: body.deviceCode,
             userCode: body.userCode,
@@ -113,8 +114,9 @@ struct DeviceFlow: Sendable {
     /// It waits `authorization.interval` before each poll. On
     /// `authorization_pending` it polls again; on `slow_down` it uses the
     /// interval GitHub returns, or adds 5 seconds when it returns none. A
-    /// poll that gets no response doesn't end the flow: it polls again after
-    /// the same interval, until the code expires. Before each poll it checks
+    /// poll that gets no response, or a server error (5xx, or 429) with no
+    /// OAuth `error` field, doesn't end the flow: it polls again after the
+    /// same interval, until the code expires. Before each poll it checks
     /// the code's expiry and throws `.codeExpired` once it has passed.
     func pollForToken(_ authorization: DeviceAuthorization) async throws(DeviceFlowError) -> AccessGrant {
         let request = Self.formRequest(Self.accessTokenURL, [
@@ -144,7 +146,7 @@ struct DeviceFlow: Sendable {
             switch try Self.pollOutcome(data, response: response) {
             case .granted(let grant):
                 return grant
-            case .pending:
+            case .pending, .retry:
                 continue
             case .slowDown(let newInterval):
                 interval = newInterval.map { .seconds($0) } ?? interval + Self.slowDownIncrement
@@ -159,11 +161,15 @@ struct DeviceFlow: Sendable {
         case pending
         /// `slow_down`, with the new interval in seconds if GitHub sent one.
         case slowDown(interval: Int?)
+        /// A server error (5xx, or 429) with no OAuth `error` field: poll
+        /// again, as after a poll that got no response.
+        case retry
     }
 
     /// Reads one token response. GitHub answers errors with HTTP 200 and an
     /// `error` field; a non-2xx response with an `error` field is read the
-    /// same way.
+    /// same way. A 5xx or 429 with no `error` field is transient; any other
+    /// non-2xx status with none ends the flow.
     static func pollOutcome(_ data: Data, response: HTTPURLResponse) throws(DeviceFlowError) -> PollOutcome {
         if let code = errorCode(in: data) {
             switch code {
@@ -176,9 +182,9 @@ struct DeviceFlow: Sendable {
                 throw finalError(code) ?? .unexpectedError(code: code)
             }
         }
-        guard (200..<300).contains(response.statusCode) else {
-            throw .httpStatus(response.statusCode)
-        }
+        let status = response.statusCode
+        if (500..<600).contains(status) || status == 429 { return .retry }
+        guard (200..<300).contains(status) else { throw .httpStatus(status) }
 
         let body: TokenResponse
         do {
@@ -387,7 +393,7 @@ private struct DeviceCodeResponse: Decodable {
     let userCode: String
     let verificationURI: URL
     let expiresIn: Int
-    let interval: Int
+    let interval: Int?
 
     private enum CodingKeys: String, CodingKey {
         case deviceCode = "device_code"

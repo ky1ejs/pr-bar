@@ -13,7 +13,10 @@ struct PRBarApp: App {
             tokenStore: KeychainTokenStore(),
             loginItem: MainAppLoginItem(),
             notificationCenter: SystemNotificationCenter(),
-            defaults: .standard
+            defaults: .standard,
+            deviceFlow: DeviceFlow(),
+            urlOpener: WorkspaceURLOpener(),
+            pasteboard: GeneralPasteboard()
         )
         let model = AppModel(mode: LaunchMode.detect(), live: live)
         _model = State(initialValue: model)

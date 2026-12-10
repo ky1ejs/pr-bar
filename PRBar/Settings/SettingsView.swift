@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var model: SettingsViewModel
     var onClose: () -> Void
+    @State private var showingTokenField = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -13,27 +14,24 @@ struct SettingsView: View {
                 Button("Done", action: onClose)
             }
 
-            Text("GitHub token")
+            Text("GitHub account")
                 .font(.subheadline)
-            SecureField("Personal access token", text: $model.input)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { model.save() }
-
-            switch model.status {
-            case .stored:
-                Label("A token is stored", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            case .notStored:
-                Label("No token stored", systemImage: "xmark.circle")
-                    .foregroundStyle(.secondary)
-            case .unknown:
-                Label("Token status unknown", systemImage: "questionmark.circle")
-                    .foregroundStyle(.secondary)
-            }
+            account
 
             if let message = model.errorMessage {
                 Text(message)
                     .foregroundStyle(.red)
+            }
+
+            DisclosureGroup(SettingsMessages.useTokenInstead, isExpanded: $showingTokenField) {
+                VStack(alignment: .leading, spacing: 8) {
+                    SecureField("Personal access token", text: $model.input)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.save() }
+                    Button("Save") { model.save() }
+                        .disabled(!model.canSave)
+                }
+                .padding(.top, 4)
             }
 
             Divider()
@@ -63,18 +61,108 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
 
+    @ViewBuilder
+    private var account: some View {
+        switch model.status {
+        case .stored:
+            signedIn
+        case .notStored:
+            SignInView(model: model.signIn)
+        case .unknown:
+            Label("Token status unknown", systemImage: "questionmark.circle")
+                .foregroundStyle(.secondary)
+            Button("Remove token", role: .destructive) { model.remove() }
+                .disabled(!model.canRemove)
+        }
+    }
+
+    @ViewBuilder
+    private var signedIn: some View {
+        let source = model.tokenSource ?? .pasted
+        Label(
+            source.isSignIn ? SettingsMessages.signedIn : SettingsMessages.pastedTokenStored,
+            systemImage: "checkmark.circle.fill"
+        )
+        .foregroundStyle(.green)
+        if source == .signInWithoutRepo {
+            Text(SettingsMessages.missingRepoScope)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Button(source.isSignIn ? "Sign out" : "Remove token", role: .destructive) { model.remove() }
+    }
+}
+
+/// "Sign in with GitHub" while no token is stored: the button, the code
+/// while GitHub waits for the user, or why the last sign-in failed.
+private struct SignInView: View {
+    let model: SignInModel
+
+    var body: some View {
+        switch model.phase {
+        case .idle:
+            Button("Sign in with GitHub") { model.start() }
+                .buttonStyle(.borderedProminent)
+        case .requestingCode:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Asking GitHub for a code…")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { model.cancel() }
+            }
+        case .waiting(let userCode, let verificationURL, let expiresAt):
+            waiting(userCode: userCode, verificationURL: verificationURL, expiresAt: expiresAt)
+        case .failed(let message):
+            Text(message)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Start again") { model.start() }
+        }
+    }
+
+    private func waiting(userCode: String, verificationURL: URL, expiresAt: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Enter this code on GitHub:")
+                .foregroundStyle(.secondary)
             HStack {
-                Button("Save") { model.save() }
-                    .disabled(!model.canSave)
-                Button("Remove", role: .destructive) { model.remove() }
-                    .disabled(!model.canRemove)
+                Text(userCode)
+                    .font(.system(size: 28, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                Spacer()
+                Button(model.codeCopied ? "Copied" : "Copy") { model.copyCode() }
+            }
+            Button("Open \(verificationURL.host() ?? "GitHub")") { model.openVerificationPage() }
+                .buttonStyle(.borderedProminent)
+            HStack {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("Code expires in \(SignInModel.timeLeft(until: expiresAt, now: context.date))")
+                        .monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { model.cancel() }
+            }
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for you to authorize PR Bar on GitHub…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 }
 
 enum SettingsMessages {
+    static let signedIn = "Signed in with GitHub"
+    static let pastedTokenStored = "Using a personal access token"
+    static let missingRepoScope = "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
+    static let useTokenInstead = "Use a personal access token instead"
     static let notificationsDenied = "Notifications for PR Bar are turned off in System Settings. Allow them under Notifications to get alerts."
 }
 

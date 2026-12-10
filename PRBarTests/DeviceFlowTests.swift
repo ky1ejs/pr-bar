@@ -207,6 +207,19 @@ struct DeviceFlowCodeTests {
         #expect(authorization.interval == .seconds(5))
     }
 
+    @Test func missingIntervalUsesTheDefault() async throws {
+        // RFC 8628 makes `interval` optional; without it the flow waits 5
+        // seconds instead of failing to decode the response.
+        let device = #"{"device_code":"dc","user_code":"AAAA-BBBB","verification_uri":"https://github.com/login/device","expires_in":900}"#
+        let harness = Harness([.json(device), try .fixture("access_token")])
+        let (result, waits) = try await harness.run()
+
+        #expect(result.success?.accessToken == fixtureAccessToken)
+        #expect(waits == 1)
+        #expect(harness.clock.requested == [DeviceFlow.defaultInterval])
+        #expect(DeviceFlow.defaultInterval == .seconds(5))
+    }
+
     @Test func transportFailureEndsTheRequest() async {
         let harness = Harness([.offline])
         let result = await capture { () async throws(DeviceFlowError) in try await harness.flow.requestCode() }
@@ -387,12 +400,59 @@ struct DeviceFlowPollingTests {
         #expect(waits == 2)
     }
 
-    @Test func nonSuccessStatusEndsTheFlow() async throws {
-        let harness = try Harness(polls: [.json("<html>Bad gateway</html>", status: 502), try .fixture("access_token")])
+    @Test(arguments: [400, 401, 403, 404, 422])
+    func clientErrorStatusEndsTheFlow(status: Int) async throws {
+        let harness = try Harness(polls: [.json("<html>Nope</html>", status: status), try .fixture("access_token")])
         let (result, waits) = try await harness.run()
 
-        #expect(result.failure == .httpStatus(502))
+        #expect(result.failure == .httpStatus(status))
         #expect(waits == 1)
+    }
+
+    @Test(arguments: [
+        (500, "<html>Server error</html>"),
+        (502, "<html>Bad gateway</html>"),
+        (503, ""),
+        (504, "{}"),
+        (429, ""),
+        (429, #"{"message":"API rate limit exceeded"}"#),
+    ])
+    func serverErrorKeepsPolling(status: Int, body: String) async throws {
+        // Like a poll that got no response: wait the same interval, poll again.
+        let harness = try Harness(polls: [.json(body, status: status), .json(body, status: status), try .fixture("access_token")])
+        let (result, waits) = try await harness.run()
+
+        #expect(result.success?.accessToken == fixtureAccessToken)
+        #expect(waits == 3)
+        #expect(harness.clock.requested == [.seconds(5), .seconds(5), .seconds(5)])
+        #expect(await harness.transport.polls.count == 3)
+    }
+
+    @Test func serverErrorKeepsPollingUntilExpiry() async throws {
+        // The token at the end would arrive if expiry didn't stop the flow.
+        let harness = try Harness(polls: [
+            .json("", status: 503), .json("", status: 429), try .fixture("access_token"),
+        ])
+        let start = harness.clock.now
+        let (result, waits) = try await harness.run { wait in
+            harness.clock.now = start.addingTimeInterval(wait < 3 ? 600 : 900)
+        }
+
+        #expect(result.failure == .codeExpired)
+        #expect(waits == 3)
+        #expect(await harness.transport.polls.count == 2)
+    }
+
+    @Test func serverErrorWithAnOAuthErrorIsReadAsThatError() async throws {
+        let harness = try Harness(polls: [
+            .json(#"{"error":"authorization_pending"}"#, status: 503),
+            .json(#"{"error":"access_denied"}"#, status: 500),
+            try .fixture("access_token"),
+        ])
+        let (result, waits) = try await harness.run()
+
+        #expect(result.failure == .accessDenied)
+        #expect(waits == 2)
     }
 
     @Test func undecodableBodyEndsTheFlow() async throws {

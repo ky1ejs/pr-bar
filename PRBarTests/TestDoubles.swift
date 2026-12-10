@@ -3,15 +3,139 @@ import Foundation
 
 extension LiveServices {
     /// Fakes for every service a `.live` `AppModel` reaches, so no test
-    /// reaches SMAppService, UNUserNotificationCenter or the app's defaults.
+    /// reaches SMAppService, UNUserNotificationCenter, the app's defaults,
+    /// GitHub's device flow, the browser or the clipboard.
+    @MainActor
     static func fakes(
         defaults: TestDefaults,
         tokenStore: any TokenStore = InMemoryTokenStore(),
         loginItem: any LoginItemService = InertLoginItem(),
-        center: any UserNotificationCenter = FakeNotificationCenter()
+        center: any UserNotificationCenter = FakeNotificationCenter(),
+        deviceFlow: any DeviceFlowing = FakeDeviceFlow(),
+        urlOpener: any URLOpener = FakeURLOpener(),
+        pasteboard: any PasteboardWriter = FakePasteboard()
     ) -> LiveServices {
-        LiveServices(tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults)
+        LiveServices(
+            tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults,
+            deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard
+        )
     }
+}
+
+/// A device flow that never reaches GitHub. `requestCode()` answers from a
+/// script, in order, then repeats the last answer. `pollForToken` waits
+/// until the test finishes it, and ends with `.cancelled` at once when its
+/// task is cancelled, as `DeviceFlow` does.
+final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var codes: [Result<DeviceAuthorization, DeviceFlowError>]
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Result<AccessGrant, DeviceFlowError>, Never>)] = []
+    private var _requestCount = 0
+    private var _pollCount = 0
+    private var _cancelledPolls = 0
+    private var _polledCodes: [String] = []
+    private let waitingCounter = Counter()
+
+    static func authorization(
+        userCode: String = "WDJB-MJHT",
+        expiresAt: Date = Date(timeIntervalSince1970: 1_800_000_900)
+    ) -> DeviceAuthorization {
+        DeviceAuthorization(
+            deviceCode: "device-\(userCode)",
+            userCode: userCode,
+            verificationURL: URL(string: "https://github.com/login/device")!,
+            expiresAt: expiresAt,
+            interval: .seconds(5)
+        )
+    }
+
+    init(codes: [Result<DeviceAuthorization, DeviceFlowError>] = [.success(FakeDeviceFlow.authorization())]) {
+        precondition(!codes.isEmpty)
+        self.codes = codes
+    }
+
+    var requestCount: Int { lock.withLock { _requestCount } }
+    var pollCount: Int { lock.withLock { _pollCount } }
+    /// Polls that ended because their task was cancelled.
+    var cancelledPolls: Int { lock.withLock { _cancelledPolls } }
+    /// The user code of each authorization polled for, in order.
+    var polledCodes: [String] { lock.withLock { _polledCodes } }
+
+    /// Returns once `count` polls are waiting to be finished.
+    func waitUntilPolling(_ count: Int) async {
+        await waitingCounter.waitUntil(count)
+    }
+
+    /// Ends the poll that started waiting first.
+    func finishPoll(with result: Result<AccessGrant, DeviceFlowError>) {
+        let (first, remaining) = lock.withLock {
+            let first = waiting.isEmpty ? nil : waiting.removeFirst()
+            return (first, waiting.count)
+        }
+        precondition(first != nil, "No poll is waiting")
+        waitingCounter.set(remaining)
+        first?.continuation.resume(returning: result)
+    }
+
+    func requestCode() async throws(DeviceFlowError) -> DeviceAuthorization {
+        let result = lock.withLock {
+            _requestCount += 1
+            return codes.count > 1 ? codes.removeFirst() : codes[0]
+        }
+        return try result.get()
+    }
+
+    func pollForToken(_ authorization: DeviceAuthorization) async throws(DeviceFlowError) -> AccessGrant {
+        let id = UUID()
+        lock.withLock {
+            _pollCount += 1
+            _polledCodes.append(authorization.userCode)
+        }
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let count: Int? = lock.withLock {
+                    if Task.isCancelled {
+                        _cancelledPolls += 1
+                        return nil
+                    }
+                    waiting.append((id, continuation))
+                    return waiting.count
+                }
+                if let count {
+                    waitingCounter.set(count)
+                } else {
+                    continuation.resume(returning: .failure(.cancelled))
+                }
+            }
+        } onCancel: {
+            let (cancelled, remaining) = lock.withLock {
+                guard let index = waiting.firstIndex(where: { $0.id == id }) else {
+                    return (nil as CheckedContinuation<Result<AccessGrant, DeviceFlowError>, Never>?, waiting.count)
+                }
+                _cancelledPolls += 1
+                return (waiting.remove(at: index).continuation, waiting.count)
+            }
+            if let cancelled {
+                waitingCounter.set(remaining)
+                cancelled.resume(returning: .failure(.cancelled))
+            }
+        }
+        return try result.get()
+    }
+}
+
+/// Records the URLs it was asked to open, and opens nothing.
+@MainActor
+final class FakeURLOpener: URLOpener {
+    private(set) var opened: [URL] = []
+    func open(_ url: URL) { opened.append(url) }
+}
+
+/// Records what was copied, and never touches the real clipboard.
+@MainActor
+final class FakePasteboard: PasteboardWriter {
+    private(set) var copied: [String] = []
+    func copy(_ text: String) { copied.append(text) }
 }
 
 /// A client with a scripted result per section. With `isGated`, each fetch
