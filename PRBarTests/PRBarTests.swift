@@ -3,18 +3,18 @@ import Testing
 @testable import PRBar
 
 struct MenuBarLabelTests {
-    @Test func unknownOrZeroCountShowsAppName() {
-        #expect(MenuBarLabel.title(reviewRequestCount: nil) == "PR Bar")
-        #expect(MenuBarLabel.title(reviewRequestCount: 0) == "PR Bar")
+    @Test func unknownOrZeroCountShowsIconOnly() {
+        #expect(MenuBarLabel.countText(reviewRequestCount: nil) == nil)
+        #expect(MenuBarLabel.countText(reviewRequestCount: 0) == nil)
     }
 
     @Test func positiveCountShowsNumber() {
-        #expect(MenuBarLabel.title(reviewRequestCount: 1) == "1")
-        #expect(MenuBarLabel.title(reviewRequestCount: 99) == "99")
+        #expect(MenuBarLabel.countText(reviewRequestCount: 1) == "1")
+        #expect(MenuBarLabel.countText(reviewRequestCount: 99) == "99")
     }
 
     @Test func largeCountIsCapped() {
-        #expect(MenuBarLabel.title(reviewRequestCount: 100) == "99+")
+        #expect(MenuBarLabel.countText(reviewRequestCount: 100) == "99+")
     }
 }
 
