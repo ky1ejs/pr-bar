@@ -5,7 +5,8 @@ import Testing
 private func results(_ pullRequests: [PullRequest], partial: Bool = false) -> SearchResults {
     SearchResults(
         pullRequests: pullRequests,
-        partialErrors: partial ? [PartialError(type: "FORBIDDEN", message: "SAML")] : []
+        partialErrors: partial ? [PartialError(type: "FORBIDDEN", message: "SAML")] : [],
+        nodeCount: pullRequests.count
     )
 }
 

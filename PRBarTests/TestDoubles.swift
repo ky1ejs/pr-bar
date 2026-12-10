@@ -6,10 +6,11 @@ extension LiveServices {
     /// reaches SMAppService, UNUserNotificationCenter or the app's defaults.
     static func fakes(
         defaults: TestDefaults,
+        tokenStore: any TokenStore = InMemoryTokenStore(),
         loginItem: any LoginItemService = InertLoginItem(),
         center: any UserNotificationCenter = FakeNotificationCenter()
     ) -> LiveServices {
-        LiveServices(loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults)
+        LiveServices(tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults)
     }
 }
 
@@ -44,7 +45,7 @@ final class FakeClient: PullRequestFetching, @unchecked Sendable {
     }
 
     func respond(_ section: PullRequestSection, with pullRequests: [PullRequest]) {
-        respond(section, with: .success(SearchResults(pullRequests: pullRequests)))
+        respond(section, with: .success(SearchResults(pullRequests: pullRequests, nodeCount: pullRequests.count)))
     }
 
     /// Returns once `count` fetches are waiting to be released.
@@ -94,7 +95,7 @@ final class FakeClient: PullRequestFetching, @unchecked Sendable {
         let response = lock.withLock {
             if cancelled { _cancelledCount += 1 }
             _active -= 1
-            return responses[section.id] ?? .success(SearchResults(pullRequests: []))
+            return responses[section.id] ?? .success(SearchResults(pullRequests: [], nodeCount: 0))
         }
         switch response {
         case .success(let results): return results

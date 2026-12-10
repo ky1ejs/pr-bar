@@ -44,6 +44,7 @@ enum LaunchMode: Equatable {
 /// values: `PRBarApp` passes the real ones, and anything else that builds an
 /// `AppModel` (tests) has to name what it passes.
 struct LiveServices {
+    let tokenStore: any TokenStore
     let loginItem: any LoginItemService
     let notificationCenter: any UserNotificationCenter
     let defaults: UserDefaults
@@ -69,7 +70,7 @@ final class AppModel {
         let makeClient: @Sendable (String) -> any PullRequestFetching
         switch mode {
         case .live:
-            tokenStore = KeychainTokenStore()
+            tokenStore = live.tokenStore
             makeClient = { GitHubClient(token: $0) }
         case .testHost:
             tokenStore = InMemoryTokenStore()
@@ -143,7 +144,7 @@ struct DebugFakeClient: PullRequestFetching {
                 reviewState: [ReviewState.approved, .reviewRequired, .changesRequested, .none][index % 4]
             )
         }
-        return SearchResults(pullRequests: pullRequests)
+        return SearchResults(pullRequests: pullRequests, nodeCount: pullRequests.count)
     }
 }
 #endif

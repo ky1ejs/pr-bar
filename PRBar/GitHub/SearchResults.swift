@@ -12,13 +12,14 @@ struct SearchResults: Equatable, Sendable {
     let pullRequests: [PullRequest]
     let partialErrors: [PartialError]
     /// How many nodes GitHub returned for the page, counting null nodes and
-    /// results that aren't pull requests. Defaults to `pullRequests.count`.
+    /// results that aren't pull requests. There is no default: a caller that
+    /// rebuilds a value has to pass the count on.
     let nodeCount: Int
 
-    init(pullRequests: [PullRequest], partialErrors: [PartialError] = [], nodeCount: Int? = nil) {
+    init(pullRequests: [PullRequest], partialErrors: [PartialError] = [], nodeCount: Int) {
         self.pullRequests = pullRequests
         self.partialErrors = partialErrors
-        self.nodeCount = nodeCount ?? pullRequests.count
+        self.nodeCount = nodeCount
     }
 
     /// True when GitHub reported errors, so some results may be missing.
