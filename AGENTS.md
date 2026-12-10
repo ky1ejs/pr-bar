@@ -10,6 +10,7 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 - `xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Both are git-ignored: change `project.yml`, never the generated files.
 - CI (`.github/workflows/ci.yml`) runs the same command on the GitHub-hosted `macos-26` runner with Xcode 26.6. The project must also build with Xcode 27.1 locally, so use no API or language feature that only one of them has.
+- CI installs xcodegen 2.49.0 from its GitHub release, checked against a SHA-256 written in the workflow. Local builds should use 2.49.0 or newer.
 - Deployment target: macOS 14. Swift language mode: 6.
 - `project.yml` sets `settingPresets: none` and spells out every build setting, so any xcodegen install generates the same project.
 
