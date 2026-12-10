@@ -298,16 +298,19 @@ struct DeviceFlowPollingTests {
     }
 
     @Test func slowDownUsesTheIntervalGitHubReturns() async throws {
-        // token_slow_down.json returns "interval": 10.
+        // token_slow_down.json returns "interval": 10, which is also 5 more
+        // than before; the second slow_down returns 30, which isn't.
         let harness = try Harness(polls: [
             try .fixture("token_slow_down"),
+            try .fixture("token_authorization_pending"),
+            .json(#"{"error":"slow_down","interval":30}"#),
             try .fixture("token_authorization_pending"),
             try .fixture("access_token"),
         ])
         let (result, _) = try await harness.run()
 
         #expect(result.success != nil)
-        #expect(harness.clock.requested == [.seconds(5), .seconds(10), .seconds(10)])
+        #expect(harness.clock.requested == [.seconds(5), .seconds(10), .seconds(10), .seconds(30), .seconds(30)])
     }
 
     @Test func slowDownWithNoIntervalAddsFiveSeconds() async throws {
