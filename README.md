@@ -17,12 +17,12 @@ Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/release
 A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds, tests and signs the app, then tags and publishes it. `AGENTS.md` has the details under Releasing.
 
 1. Download the zip from the releases page and unzip it (Safari may do this for you).
-2. Move `PRBar.app` to your Applications folder and open it.
-3. macOS will refuse to open it, because the app is ad hoc signed and not notarized. I expect the alert to say that Apple cannot check the app for malicious software, but I have not seen it. Click Done. Do not click Move to Trash.
-4. Open System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app.
-5. Enter your login password, then click Open.
+2. Move `PRBar.app` to your Applications folder.
+3. Open `PRBar.app`. macOS blocks it, because the app is ad hoc signed and not notarized. The wording of the alert depends on the macOS version. Close the alert. Do not choose Move to Trash.
+4. **macOS 14:** in Finder, Control-click (or right-click) `PRBar.app` and choose Open from the shortcut menu, then click Open in the dialog. Do not start the app from Launchpad, which has no shortcut menu.
+5. **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. Enter your login password, then click OK.
 
-After that, the app opens normally. These are the steps in Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac). On older macOS versions, right-clicking the app and choosing Open may also work. Apple's current guide does not mention it, so these instructions don't rely on it.
+macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
 
 PR Bar's icon appears in the menu bar. Click it, click the gear icon, and paste a token.
 
@@ -32,19 +32,24 @@ PR Bar signs in with a personal access token that you paste into its settings. I
 
 Create the token under GitHub, Settings, Developer settings, Personal access tokens.
 
-**Classic token.** Select the `repo` scope. It covers private repositories. If you only care about public repositories, `public_repo` should be enough. No other scope is needed by the query. A classic token sees every repository your account can see, in all of your organizations.
+**Classic token.** This is the option known to work.
+
+- For public repositories only, select no scopes. GitHub documents that a token with no scope has read-only access to public information.
+- For private repositories, select `repo`. It is broad: it grants read and write access to code, commit statuses and more. PR Bar only reads, but classic tokens have no read-only scope for private repositories, so `repo` is the smallest scope that reaches them.
+- No other scope is needed.
+
+A classic token sees every repository your account can see, in all of your organizations.
 
 **Fine-grained token.** Choose a resource owner. A token has one resource owner and can only reach what that owner owns, so a fine-grained token cannot cover several organizations at once; use a classic token for that. Give the token access to the repositories you want, and set these repository permissions to read-only:
 
 - Pull requests
 - Commit statuses
-- Checks
 
-GitHub always adds read access to Metadata. If the owner is an organization that requires approval for tokens, the token reads only public resources until an organization admin approves it.
+GitHub always adds read access to Metadata. Fine-grained tokens have no Checks permission, and GitHub lists calling the Checks API with a fine-grained token as unsupported. The CI icon may therefore show only commit statuses, or "No checks". If the owner is an organization that requires approval for tokens, the token reads only public resources until an organization admin approves it.
 
 **Organizations with SAML single sign-on.** A classic token must be authorized for each such organization: on the token's row in GitHub's token settings, click Configure SSO, then Authorize next to the organization. Fine-grained tokens are authorized when you create them. Until a token is authorized, GitHub hides that organization's pull requests, and PR Bar says so (see [Partial results](#partial-results)).
 
-What I checked and what I didn't: the scopes and permissions above come from the query in `PRBar/GitHub/GitHubClient.swift` and GitHub's documentation. I did not test any token against GitHub. GitHub's documentation I read does not say which fine-grained permissions GraphQL `search` and `statusCheckRollup` need, and it lists calling the Checks API as a gap in fine-grained tokens. If you use a fine-grained token and the CI icon always says "No checks", or no pull requests appear, use a classic token.
+GitHub's documentation does not say which fine-grained permissions the GraphQL `search` query and `statusCheckRollup` need. Fine-grained tokens are therefore not confirmed to work with PR Bar. If you use one and the CI icon always says "No checks", or pull requests are missing, create a classic token instead.
 
 ## Using the app
 
@@ -125,7 +130,7 @@ Click Done to go back to the lists.
 
 The token is stored in the macOS Keychain, as a generic password item with service `dev.kylejs.prbar` and account `github-token`. It is not written to `UserDefaults`, files or logs. It is sent only in the `Authorization` header of requests to `https://api.github.com/graphql`. The notifications setting is stored in `UserDefaults`.
 
-**Keychain.** The token is in your login keychain. It is not synced to iCloud. PR Bar is ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. This has not been observed yet. Signing with a stable identity is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 this way is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
+**Keychain.** The token is in your login keychain. It is not synced to iCloud. PR Bar is ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. If it asks, enter your login password and click Always Allow. Signing with a stable identity is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 this way is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
 
 ## Build from source
 
@@ -138,7 +143,7 @@ xcodegen generate
 xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'platform=macOS' -derivedDataPath build/DerivedData build
 ```
 
-`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. It is ad hoc signed, so macOS may show the warning described in [Install a release](#install-a-release) the first time you open it.
+`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS does not show the unidentified-developer warning described in [Install a release](#install-a-release); that warning applies to a downloaded release.
 
 To run it, either open the app from the command line:
 
