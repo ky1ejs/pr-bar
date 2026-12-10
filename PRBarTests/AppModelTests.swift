@@ -51,11 +51,24 @@ struct AppModelTests {
         #expect(model.store.tokenState == .missing)
     }
 
-    @Test func liveUsesTheKeychain() {
+    @Test func liveUsesTheTokenStoreItIsGiven() {
         // Built only, never started: creating it reads nothing, not even the login item status.
-        let model = AppModel(mode: .live, live: .fakes(defaults: testDefaults))
-        #expect(model.tokenStore is KeychainTokenStore)
+        let store = FlakyStore(token: "ghp_live")
+        let model = AppModel(mode: .live, live: .fakes(defaults: testDefaults, tokenStore: store))
+        #expect(model.tokenStore as? FlakyStore === store)
+        #expect(store.readCount == 0)
         #expect(model.loadsAtLaunch)
+    }
+
+    @Test func nonLiveModesKeepTheirOwnStoresWhateverLiveHolds() {
+        let store = FlakyStore(token: "ghp_live")
+        let testHost = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults, tokenStore: store))
+        #expect(testHost.tokenStore is InMemoryTokenStore)
+        #if DEBUG
+        let debug = AppModel(mode: .debugFakeData(reviewCount: 1), live: .fakes(defaults: testDefaults, tokenStore: store))
+        #expect(debug.tokenStore is InMemoryTokenStore)
+        #endif
+        #expect(store.readCount == 0)
     }
 
     #if DEBUG

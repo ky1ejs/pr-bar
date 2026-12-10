@@ -86,9 +86,11 @@ struct NotificationsModelTests {
 
     func load(_ model: NotificationsModel, review: [String], authored: [String: CIStatus] = [:]) async {
         model.pullRequestsLoaded([
-            PullRequestSection.reviewRequested.id: SearchResults(pullRequests: review.map { makePullRequest(id: $0) }),
-            PullRequestSection.authored.id: SearchResults(pullRequests: authored.sorted { $0.key < $1.key }
-                .map { makePullRequest(id: $0.key, ciStatus: $0.value) }),
+            PullRequestSection.reviewRequested.id: SearchResults(pullRequests: review.map { makePullRequest(id: $0) }, nodeCount: review.count),
+            PullRequestSection.authored.id: SearchResults(
+                pullRequests: authored.sorted { $0.key < $1.key }.map { makePullRequest(id: $0.key, ciStatus: $0.value) },
+                nodeCount: authored.count
+            ),
         ])
         await model.pendingWork?.value
     }
@@ -238,8 +240,8 @@ struct NotificationsModelTests {
         let app = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults, center: center))
         app.start()
         app.settings.refresh()
-        app.notifications.pullRequestsLoaded([PullRequestSection.reviewRequested.id: SearchResults(pullRequests: [])])
-        app.notifications.pullRequestsLoaded([PullRequestSection.reviewRequested.id: SearchResults(pullRequests: [makePullRequest(id: "r1")])])
+        app.notifications.pullRequestsLoaded([PullRequestSection.reviewRequested.id: SearchResults(pullRequests: [], nodeCount: 0)])
+        app.notifications.pullRequestsLoaded([PullRequestSection.reviewRequested.id: SearchResults(pullRequests: [makePullRequest(id: "r1")], nodeCount: 1)])
         await app.notifications.pendingWork?.value
         #expect(center.touches == 0)
     }

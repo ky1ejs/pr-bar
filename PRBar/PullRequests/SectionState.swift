@@ -44,6 +44,10 @@ struct SectionState: Equatable, Sendable {
         let pullRequests = results.pullRequests.sorted { a, b in
             a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
         }
-        return SearchResults(pullRequests: pullRequests, partialErrors: results.partialErrors)
+        return SearchResults(
+            pullRequests: pullRequests,
+            partialErrors: results.partialErrors,
+            nodeCount: results.nodeCount
+        )
     }
 }

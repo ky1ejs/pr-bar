@@ -140,9 +140,13 @@ struct LaunchAtLoginModelTests {
     @Test func liveAppModelReadsNoStatusAtInit() async {
         let service = FakeLoginItem(status: .enabled)
         let center = FakeNotificationCenter(status: .denied)
-        let app = AppModel(mode: .live, live: .fakes(defaults: testDefaults, loginItem: service, center: center))
+        let store = FlakyStore(token: "ghp_fake")
+        let app = AppModel(mode: .live, live: .fakes(defaults: testDefaults, tokenStore: store, loginItem: service, center: center))
         #expect(service.statusReads == 0)
+        #expect(store.readCount == 0)
         app.settings.refresh()
+        // The token read went to the fake store, not the Keychain.
+        #expect(store.readCount == 1)
         #expect(service.statusReads == 1)
         #expect(app.settings.launchAtLogin.isOn)
         // The notification status read went to the fake centre, not the real one.

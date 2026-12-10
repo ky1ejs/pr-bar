@@ -10,6 +10,7 @@ struct PRBarApp: App {
         // The only place the real services are built. Creating them reads
         // nothing; a non-live mode never uses them.
         let live = LiveServices(
+            tokenStore: KeychainTokenStore(),
             loginItem: MainAppLoginItem(),
             notificationCenter: SystemNotificationCenter(),
             defaults: .standard

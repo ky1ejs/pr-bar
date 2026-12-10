@@ -117,7 +117,7 @@ struct PullRequestStoreTests {
     @Test func keepsPartialErrors() async {
         let store = makeStore()
         let partial = PartialError(type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement.")
-        client.respond(.authored, with: .success(SearchResults(pullRequests: [makePullRequest(id: "a1")], partialErrors: [partial])))
+        client.respond(.authored, with: .success(SearchResults(pullRequests: [makePullRequest(id: "a1")], partialErrors: [partial], nodeCount: 1)))
         await store.refresh()
         let results = store.state(for: .authored).results
         #expect(results?.isPartial == true)
