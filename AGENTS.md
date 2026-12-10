@@ -19,8 +19,9 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 - `project.yml`: xcodegen spec. App target `PRBar` (bundle ID `dev.kylejs.prbar`, `LSUIElement = YES`) and unit test target `PRBarTests`, hosted in the app. Signing is manual. Debug is ad hoc signed (`CODE_SIGN_IDENTITY = "-"`) with no team, so build and test need no certificate. Release is signed with "Developer ID Application", the hardened runtime, a secure timestamp (`OTHER_CODE_SIGN_FLAGS = --timestamp`) and no injected `get-task-allow` entitlement; its team comes from `DEVELOPMENT_TEAM`, which the release workflow passes.
 - `PRBar/`: app sources. `PRBarApp.swift` is the entry point: a `MenuBarExtra` with `.menuBarExtraStyle(.window)`.
 - `PRBarTests/`: unit tests, written with Swift Testing.
-- `scripts/`: the disk image. `make-dmg.sh` builds it from a built `PRBar.app`, `check-dmg.sh` mounts it read-only and checks it, and `dmg-layout.swift` draws its background and writes its window layout (see Releasing, Disk image).
-- `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`, then build and check the disk image from the Debug app.
+- `scripts/`: the disk image. `make-dmg.sh` builds it from a built `PRBar.app`, `check-dmg.sh` mounts it read-only and checks it, and `dmg-layout.swift` draws its background and writes its window layout (see Releasing, Disk image). Also the README screenshot: `render-screenshot.sh` renders it and `check-screenshot.sh` is CI's check that it is kept current (see README screenshot).
+- `docs/screenshots/`: the README screenshot, `popover-light.png` and `popover-dark.png`, written by `scripts/render-screenshot.sh`. Outside app code, so changing them publishes nothing.
+- `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`, then build and check the disk image from the Debug app; and, on pull requests, the README screenshot check (`readme-screenshot`).
 - `.github/workflows/release.yml`: on every push to `main` that changes app code, works out the next version, then signs, notarizes, tags and publishes a release (see Releasing).
 - `.loop/settings.md`: settings for the agent loop that works on this repo.
 
