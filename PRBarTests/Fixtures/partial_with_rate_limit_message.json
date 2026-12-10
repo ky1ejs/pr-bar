@@ -1,0 +1,12 @@
+{
+  "data": {
+    "search": {
+      "nodes": []
+    }
+  },
+  "errors": [
+    {
+      "message": "You have exceeded a secondary rate limit on one field."
+    }
+  ]
+}
