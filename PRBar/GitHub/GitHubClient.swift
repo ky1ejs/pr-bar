@@ -1,0 +1,248 @@
+import Foundation
+
+/// Fetches pull requests from GitHub's GraphQL API, one section per request.
+///
+/// The token goes only into the `Authorization` header. The client logs
+/// nothing, and its descriptions and errors never include the token.
+struct GitHubClient: Sendable {
+    static let defaultEndpoint = URL(string: "https://api.github.com/graphql")!
+
+    /// The most results one section shows. Pagination is out of scope.
+    static let pageSize = 50
+
+    private let token: String
+    private let transport: any HTTPTransport
+    private let endpoint: URL
+
+    init(token: String, transport: any HTTPTransport = URLSession.shared, endpoint: URL = defaultEndpoint) {
+        self.token = token
+        self.transport = transport
+        self.endpoint = endpoint
+    }
+
+    func fetch(_ section: PullRequestSection) async throws(GitHubError) -> [PullRequest] {
+        try await search(section.searchQuery)
+    }
+
+    /// Runs one GraphQL `search` (`type: ISSUE`, first 50) and returns the
+    /// pull requests in it, skipping any other kind of result.
+    func search(_ searchQuery: String) async throws(GitHubError) -> [PullRequest] {
+        let request = makeRequest(searchQuery: searchQuery)
+
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            throw .transport(Self.describe(error))
+        }
+
+        try Self.checkStatus(response)
+        return try Self.decode(data)
+    }
+
+    func makeRequest(searchQuery: String) -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("PRBar", forHTTPHeaderField: "User-Agent")
+        let body = RequestBody(query: Self.query, variables: .init(searchQuery: searchQuery, first: Self.pageSize))
+        // Encoding two strings and an Int can't fail.
+        request.httpBody = try? JSONEncoder().encode(body)
+        return request
+    }
+
+    static let query = """
+        query PRBarSearch($searchQuery: String!, $first: Int!) {
+          search(query: $searchQuery, type: ISSUE, first: $first) {
+            nodes {
+              __typename
+              ... on PullRequest {
+                id
+                number
+                title
+                url
+                isDraft
+                createdAt
+                updatedAt
+                reviewDecision
+                repository { nameWithOwner }
+                author { login }
+                commits(last: 1) {
+                  nodes { commit { statusCheckRollup { state } } }
+                }
+              }
+            }
+          }
+        }
+        """
+
+    // MARK: - Responses
+
+    private static func checkStatus(_ response: HTTPURLResponse) throws(GitHubError) {
+        let status = response.statusCode
+        switch status {
+        case 200..<300:
+            return
+        case 401:
+            throw .unauthorized
+        case 403, 429:
+            if status == 429 || hasRateLimitHeaders(response) {
+                throw .rateLimited(resetAt: resetDate(response))
+            }
+            throw .httpStatus(status)
+        default:
+            throw .httpStatus(status)
+        }
+    }
+
+    /// GitHub sets `x-ratelimit-remaining: 0` for the primary rate limit and
+    /// `retry-after` for secondary rate limits.
+    private static func hasRateLimitHeaders(_ response: HTTPURLResponse) -> Bool {
+        response.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0"
+            || response.value(forHTTPHeaderField: "retry-after") != nil
+    }
+
+    private static func resetDate(_ response: HTTPURLResponse) -> Date? {
+        if let retryAfter = response.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) {
+            return Date(timeIntervalSinceNow: retryAfter)
+        }
+        if let reset = response.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init) {
+            return Date(timeIntervalSince1970: reset)
+        }
+        return nil
+    }
+
+    static func decode(_ data: Data) throws(GitHubError) -> [PullRequest] {
+        let envelope: ResponseEnvelope
+        do {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            envelope = try decoder.decode(ResponseEnvelope.self, from: data)
+        } catch {
+            throw .decoding(describe(error))
+        }
+
+        if let errors = envelope.errors, !errors.isEmpty {
+            if errors.contains(where: { $0.type == "RATE_LIMITED" }) {
+                throw .rateLimited(resetAt: nil)
+            }
+            throw .graphQL(messages: errors.map(\.message))
+        }
+        guard let search = envelope.data?.search else {
+            throw .decoding("The response has no data.")
+        }
+        return search.nodes.compactMap { $0?.pullRequest }
+    }
+
+    /// A short description of an underlying error. The request's headers
+    /// aren't part of any error these come from, so the token can't be.
+    private static func describe(_ error: any Error) -> String {
+        switch error {
+        case let DecodingError.typeMismatch(_, context),
+             let DecodingError.valueNotFound(_, context),
+             let DecodingError.keyNotFound(_, context),
+             let DecodingError.dataCorrupted(context):
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+        default:
+            return error.localizedDescription
+        }
+    }
+}
+
+extension GitHubClient: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "GitHubClient(endpoint: \(endpoint.absoluteString))" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: ["endpoint": endpoint]) }
+}
+
+// MARK: - Wire format
+
+private struct RequestBody: Encodable {
+    struct Variables: Encodable {
+        let searchQuery: String
+        let first: Int
+    }
+
+    let query: String
+    let variables: Variables
+}
+
+private struct ResponseEnvelope: Decodable {
+    let data: ResponseData?
+    let errors: [GraphQLErrorPayload]?
+}
+
+private struct GraphQLErrorPayload: Decodable {
+    let type: String?
+    let message: String
+}
+
+private struct ResponseData: Decodable {
+    let search: SearchResult?
+}
+
+private struct SearchResult: Decodable {
+    let nodes: [SearchNode?]
+}
+
+/// One search result. Only pull requests are decoded; issues and anything
+/// else leave `pullRequest` nil.
+private struct SearchNode: Decodable {
+    let pullRequest: PullRequest?
+
+    private enum CodingKeys: String, CodingKey {
+        case typename = "__typename"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let typename = try container.decodeIfPresent(String.self, forKey: .typename)
+        guard typename == "PullRequest" else {
+            pullRequest = nil
+            return
+        }
+        pullRequest = try PullRequestNode(from: decoder).pullRequest
+    }
+}
+
+private struct PullRequestNode: Decodable {
+    struct Repository: Decodable { let nameWithOwner: String }
+    struct Author: Decodable { let login: String }
+    struct Commits: Decodable { let nodes: [CommitNode?]? }
+    struct CommitNode: Decodable { let commit: Commit }
+    struct Commit: Decodable { let statusCheckRollup: Rollup? }
+    struct Rollup: Decodable { let state: String }
+
+    let id: String
+    let number: Int
+    let title: String
+    let url: URL
+    let isDraft: Bool
+    let createdAt: Date
+    let updatedAt: Date
+    let reviewDecision: String?
+    let repository: Repository
+    let author: Author?
+    let commits: Commits?
+
+    var pullRequest: PullRequest {
+        let headCommit = commits?.nodes?.last??.commit
+        return PullRequest(
+            id: id,
+            number: number,
+            title: title,
+            url: url,
+            repository: repository.nameWithOwner,
+            authorLogin: author?.login ?? "ghost",
+            isDraft: isDraft,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            ciStatus: CIStatus(rollupState: headCommit?.statusCheckRollup?.state),
+            reviewState: ReviewState(reviewDecision: reviewDecision)
+        )
+    }
+}
