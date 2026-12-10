@@ -6,7 +6,7 @@ It works with github.com only. It does not support GitHub Enterprise Server or o
 
 ## Requirements
 
-To run the app: macOS 14 or later, and a GitHub personal access token (see [Create a token](#create-a-token)).
+To run the app: macOS 14 or later, and a GitHub account to sign in with (see [Sign in with GitHub](#sign-in-with-github)).
 
 To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI builds with Xcode 26.6 on macOS 26, and the project must also build with Xcode 27.1. CI pins xcodegen 2.49.0. Older local installs also work: `AGENTS.md` records that 2.44.1 generates a project that differs only in metadata and still builds and tests.
 
@@ -20,7 +20,7 @@ A release is made for every merge to `main` that changes the app (anything under
 2. Move `PRBar.app` to your Applications folder.
 3. Open `PRBar.app`. macOS may ask you to confirm that you want to open an app downloaded from the internet; click Open.
 
-PR Bar's icon appears in the menu bar. Click it, click the gear icon, and paste a token.
+PR Bar's icon appears in the menu bar. Click it, click the gear icon, and sign in (see [Sign in with GitHub](#sign-in-with-github)).
 
 ### v0.1.0
 
@@ -31,9 +31,35 @@ v0.1.0 was ad hoc signed and not notarized, so macOS blocks it when you open it.
 
 macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
 
+## Sign in with GitHub
+
+Click the menu bar item, then the gear icon. Under "GitHub account", click Sign in with GitHub. PR Bar asks GitHub for a code, using GitHub's device flow, and shows it:
+
+1. Click Open github.com. The browser opens GitHub's page for entering the code. Click Copy first, or select the code, to paste it there.
+2. Enter the code on GitHub and authorize PR Bar.
+3. PR Bar finds out on its own and loads your pull requests. "Waiting for you to authorize PR Bar on GitHub…" shows until then.
+
+The code expires, and settings shows the time left ("Code expires in 14:05"). Cancel stops the sign-in. Closing the popover does not: the sign-in keeps waiting, and it finishes even while the popover is closed. Open settings again to see the code. Saving a pasted token, or removing the token, cancels a pending sign-in.
+
+If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code.
+
+When it works, settings says "Signed in with GitHub", with a Sign out button.
+
+**Scope.** PR Bar asks for the `repo` scope, so that pull requests in private repositories are included. `repo` grants read and write access, because GitHub has no read-only scope for private repositories. PR Bar only reads. If GitHub grants less than `repo`, settings says "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
+
+**Organizations.** An organization may restrict which OAuth apps its members can use. Until an owner approves PR Bar, it can read only that organization's public repositories, so pull requests in its private repositories are missing. To ask for approval, open GitHub, then Settings, Applications, Authorized OAuth Apps, PR Bar, and under the organization choose Request access, then Request approval from owners. An owner approves it in the organization's Settings, under Third-party Access, OAuth app policy, with Review and Grant access. These steps follow GitHub's documentation and were not tried with PR Bar.
+
+If the organization requires SAML single sign-on, GitHub's documentation says you need an active SSO session when you authorize an OAuth app. If that organization's pull requests are missing and PR Bar's note mentions SAML (see [Partial results](#partial-results)), start a session at `https://github.com/orgs/ORGANIZATION-NAME/sso`, then sign out of PR Bar and sign in again. This was not tried with PR Bar.
+
+**Signing out.** Sign out removes the token from the Keychain on this Mac only. It does not revoke the token on GitHub. To revoke it, open GitHub, then Settings, Applications, Authorized OAuth Apps, and revoke PR Bar.
+
+### Use a personal access token instead
+
+In settings, the "Use a personal access token instead" disclosure opens a field for a token. Press Return or click Save. A token saved this way shows as "Using a personal access token", with a Remove token button. Create one as described below.
+
 ## Create a token
 
-PR Bar signs in with a personal access token that you paste into its settings. It asks GitHub's GraphQL API for pull requests matching `is:pr is:open author:@me archived:false` and `is:pr is:open review-requested:@me archived:false`. For each result it reads the title, URL, draft flag, creation and update times, review decision, repository name, author, and the combined status of the latest commit. It never writes to GitHub.
+This is the alternative to signing in. PR Bar uses a personal access token that you paste into its settings. It asks GitHub's GraphQL API for pull requests matching `is:pr is:open author:@me archived:false` and `is:pr is:open review-requested:@me archived:false`. For each result it reads the title, URL, draft flag, creation and update times, review decision, repository name, author, and the combined status of the latest commit. It never writes to GitHub, with either kind of token.
 
 Create the token under GitHub, Settings, Developer settings, Personal access tokens.
 
@@ -78,18 +104,18 @@ Click a row to open the pull request in your browser. Use the refresh button to 
 
 ### Menu bar count
 
-The menu bar item shows an icon. Beside it is the number of pull requests in Review requested, from the last successful load. The number is capped at `99+`. Nothing is shown beside the icon when the count is zero, when nothing has loaded yet, or when there is no token. Draft pull requests count. Pull requests that GitHub hid from the results do not.
+The menu bar item shows an icon. Beside it is the number of pull requests in Review requested, from the last successful load. The number is capped at `99+`. Nothing is shown beside the icon when the count is zero, when nothing has loaded yet, or when there is no token (signed out). Draft pull requests count. Pull requests that GitHub hid from the results do not.
 
 ### Refresh
 
-PR Bar loads both sections at launch, every 5 minutes, when you open the popover, and when you click refresh. Opening the popover again within 10 seconds of the last refresh does not refresh again. Saving or removing a token reloads at once. Only one refresh runs at a time.
+PR Bar loads both sections at launch, every 5 minutes, when you open the popover, and when you click refresh. Opening the popover again within 10 seconds of the last refresh does not refresh again. Signing in, signing out, and saving or removing a token reload at once. Only one refresh runs at a time.
 
 If a refresh fails, the last loaded list stays on screen with a note above it. The app does not refresh while it is not running; there is no background service.
 
 ### Messages
 
-- No token: "Add a GitHub personal access token in Settings to see your pull requests."
-- Token rejected (HTTP 401): says the token may have expired or been revoked, and offers Open Settings.
+- No token: "Sign in with GitHub in Settings to see your pull requests."
+- Token rejected (HTTP 401): says GitHub rejected the token, which may have expired or been revoked, and offers Open Settings.
 - Rate limit: says the limit was reached and when to try again. The time comes from GitHub's `retry-after` or `x-ratelimit-reset` header, or is one minute later when GitHub gives none.
 - No connection: "Can't reach GitHub. Check your internet connection."
 - Any other error: "Couldn't load pull requests." with a short description. The description never contains the token.
@@ -97,7 +123,7 @@ If a refresh fails, the last loaded list stays on screen with a note above it. T
 
 ### Partial results
 
-GitHub can return some results and an error for the rest. When that happens, PR Bar lists what it got and shows a note that some pull requests are hidden. If GitHub's error mentions SAML, the note says an organization requires SAML single sign-on and the token isn't authorized for it. Authorize the token for that organization on GitHub. Hidden pull requests are not counted in the menu bar.
+GitHub can return some results and an error for the rest. When that happens, PR Bar lists what it got and shows a note that some pull requests are hidden. If GitHub's error mentions SAML, the note says an organization requires SAML single sign-on and the token isn't authorized for it. If you signed in with GitHub, see [Sign in with GitHub](#sign-in-with-github) for what to do. If you pasted a personal access token, authorize it for that organization (see [Create a token](#create-a-token)). Hidden pull requests are not counted in the menu bar.
 
 ### Notifications
 
@@ -125,7 +151,7 @@ The "Launch at login" switch in settings registers PR Bar as a login item with `
 
 Click the gear in the popover. Settings has:
 
-- A token field. Press Return or click Save to store the token, and Remove to delete it. A line says whether a token is stored. The field never shows the stored token.
+- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
 - The launch at login switch.
 - The notifications switch.
 
