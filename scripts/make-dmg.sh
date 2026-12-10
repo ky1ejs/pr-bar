@@ -9,10 +9,10 @@
 # so it works on a headless runner.
 #
 # The app is copied with ditto, unchanged: sign, notarize and staple it first.
-# The image itself is not signed here. Work files go in a temporary folder
-# next to OUTPUT, which is removed at the end; the writable image is detached
-# by its own device, even on failure. Check the result with
-# scripts/check-dmg.sh.
+# The image itself is not signed here. Work files and the mount point are
+# private temporary folders under /tmp (see below), removed at the end; the
+# writable image is detached by its own device, even on failure. Check the
+# result with scripts/check-dmg.sh.
 set -euo pipefail
 
 if [ "$#" != 2 ]; then
@@ -34,12 +34,25 @@ mkdir -p "$(dirname "$out")"
 out_dir=$(cd "$(dirname "$out")" && pwd)
 out="${out_dir}/$(basename "$out")"
 
-work=$(mktemp -d "${out_dir}/.make-dmg.XXXXXX")
-mnt="$work/mnt"
+# The writable image and its mount point live at short paths of fixed
+# length, whatever the checkout's or OUTPUT's path: the .DS_Store's background
+# bookmark records both the mount point and the path of the image file
+# mounted there, and the alias records the mount point, so their length would
+# otherwise change the .DS_Store's size with where the repo lives.
+# dmg-layout.swift splits its B-tree across nodes if the records ever don't
+# fit one 4096-byte page; these short paths keep them in one leaf, as Finder
+# writes for a small folder. /tmp is short on every Mac (TMPDIR is not) and
+# shared, so each folder is new, unique and private (mktemp -d, mode 700):
+# $work holds the writable image and the layout tool, and $mnt is used only
+# as the mount point. Both are removed at the end.
+work=$(mktemp -d /tmp/prbar-dmg.XXXXXX)
+work=$(cd "$work" && pwd -P)
+mnt=""
 device=""
-# mounted: whether something is mounted on $mnt (it is on another device).
+# mounted: whether something is mounted on $mnt (it is on another device
+# than the folder it is in).
 mounted() {
-  [ -d "$mnt" ] && [ "$(stat -f %d "$mnt")" != "$(stat -f %d "$work")" ]
+  [ -n "$mnt" ] && [ -d "$mnt" ] && [ "$(stat -f %d "$mnt")" != "$(stat -f %d "$(dirname "$mnt")")" ]
 }
 cleanup() {
   if [ -n "$device" ]; then
@@ -48,17 +61,20 @@ cleanup() {
   if mounted; then
     hdiutil detach "$mnt" -force -quiet || true
   fi
-  # Never delete through a mount point.
+  # Never delete through a mount point: the mount point is only removed with
+  # rmdir, once nothing is mounted on it, and it is not inside $work.
   if mounted; then
-    echo "make-dmg: could not detach the image at ${mnt}; detach it, then delete ${work}" >&2
-  else
-    rm -rf "$work"
+    echo "make-dmg: could not detach the image at ${mnt}; detach it, then remove that folder" >&2
+  elif [ -n "$mnt" ]; then
+    rmdir "$mnt" || echo "make-dmg: could not remove ${mnt}" >&2
   fi
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
 echo "Compiling the layout tool"
 xcrun swiftc -O -suppress-warnings -o "$work/dmg-layout" "$script_dir/dmg-layout.swift"
+"$work/dmg-layout" selftest
 
 # A writable image with room for the app and some to spare; the compressed
 # image made from it at the end does not keep the free space's bytes.
@@ -68,7 +84,14 @@ hdiutil create -quiet -size "${size_kb}k" -fs HFS+ -volname "PR Bar" -type UDIF 
 
 # Attached where only this script looks: not browsable, so it is not shown in
 # Finder and no Finder window is opened or remembered for it.
-mkdir "$mnt"
+mnt=$(mktemp -d /tmp/prbar-mnt.XXXXXX)
+mnt=$(cd "$mnt" && pwd -P)
+# Both are /private/tmp/prbar-xxx.XXXXXX, 29 characters; refuse anything much
+# longer (an unusual /tmp).
+if [ "${#mnt}" -gt 40 ] || [ "${#work}" -gt 40 ]; then
+  echo "make-dmg: ${work} or ${mnt} is longer than 40 characters" >&2
+  exit 1
+fi
 attach=$(hdiutil attach "$work/rw.dmg" -readwrite -nobrowse -noautoopen -noverify -mountpoint "$mnt")
 device=$(awk '$1 ~ /^\/dev\/disk[0-9]+$/ { print $1; exit }' <<<"$attach")
 case "$device" in

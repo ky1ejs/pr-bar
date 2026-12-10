@@ -56,7 +56,11 @@ jobs:
             echo "::error::the PRBar.app built above is not at '${app}'"
             exit 1
           fi
-          mkdir -p build/dmg
-          scripts/make-dmg.sh "$app" build/dmg/PRBar.dmg
-          scripts/check-dmg.sh build/dmg/PRBar.dmg "$app"
-          hdiutil imageinfo build/dmg/PRBar.dmg | grep -E '^(Format|Format Description|Checksum Type):'
+          # Built in a folder whose path is long and has a space, so the
+          # image is shown not to depend on where the checkout lives.
+          out="build/dmg/long path $(printf 'x%.0s' $(seq 1 200))"
+          mkdir -p "$out"
+          echo "Output folder: $(cd "$out" && pwd) ($(cd "$out" && pwd | wc -c | tr -d ' ') characters)"
+          scripts/make-dmg.sh "$app" "$out/PRBar.dmg"
+          scripts/check-dmg.sh "$out/PRBar.dmg" "$app"
+          hdiutil imageinfo "$out/PRBar.dmg" | grep -E '^(Format|Format Description|Checksum Type):'

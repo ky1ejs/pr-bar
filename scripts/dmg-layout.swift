@@ -6,6 +6,7 @@
 //   dmg-layout write VOLUME     write VOLUME/.DS_Store
 //   dmg-layout check VOLUME     read VOLUME/.DS_Store back, print every record,
 //                               and fail unless it is exactly the layout below
+//   dmg-layout selftest         write and read back stores of many sizes
 //
 // Run it with `xcrun swift scripts/dmg-layout.swift ...`, or compile it once
 // with `xcrun swiftc -o dmg-layout scripts/dmg-layout.swift`.
@@ -365,6 +366,11 @@ func binaryPlist(_ object: Any) throws -> Data {
     try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
 }
 
+func recordOrder(_ x: Record, _ y: Record) -> Bool {
+    let a = x.name.lowercased(), b = y.name.lowercased()
+    return a != b ? a < b : x.code < y.code
+}
+
 func layoutRecords(alias: Data, bookmark: Data) throws -> [Record] {
     var iconView = Layout.iconViewSettings
     iconView["backgroundImageAlias"] = alias
@@ -379,68 +385,189 @@ func layoutRecords(alias: Data, bookmark: Data) throws -> [Record] {
         records.append(Record(name: icon.name, code: "Iloc", value: .blob(iconLocation(x: icon.x, y: icon.y))))
     }
     // Finder keeps records sorted by file name, ignoring case, then by code.
-    return records.sorted {
-        let a = $0.name.lowercased(), b = $1.name.lowercased()
-        return a != b ? a < b : $0.code < $1.code
-    }
+    return records.sorted(by: recordOrder)
 }
 
-// MARK: - .DS_Store file: buddy allocator and a one-node B-tree
+// MARK: - .DS_Store file: buddy allocator and B-tree
 
 /// Block addresses are an offset (from byte 4 of the file) and log2 of the
 /// block's size in the low five bits.
 func address(offset: UInt32, width: UInt32) -> UInt32 { offset | width }
 
-func dsStore(records: [Record]) throws -> Data {
-    let pageSize: UInt32 = 4096
-    // Blocks: 0 the allocator's root block (2048 bytes at 2048), 1 the one
-    // B-tree node (4096 at 4096), 2 the "DSDB" header (32 at 32). The header
-    // occupies 32 bytes at 0. This is the layout of a new store as
-    // Mac::Finder::DSStore and mac_alias's ds_store describe it.
-    let rootOffset: UInt32 = 2048, rootWidth: UInt32 = 11
-    let nodeOffset: UInt32 = 4096, nodeWidth: UInt32 = 12
-    let dsdbOffset: UInt32 = 32, dsdbWidth: UInt32 = 5
+/// Finder's B-tree page size: every node is one 4096-byte block.
+let pageSize = 4096
 
-    var node = be32(0) + be32(UInt32(records.count)) // leaf: no child pointer
-    for r in records { node += r.encoded() }
-    guard node.count <= Int(pageSize) else { throw Failure("the records need \(node.count) bytes, more than one \(pageSize)-byte node") }
+/// A B-tree node before it is given a block: a leaf holds records; an
+/// internal node holds (left child, record) pairs and a rightmost child.
+indirect enum Node {
+    case leaf([Record])
+    case `internal`([(Node, Record)], Node)
 
-    let dsdb = be32(1) + be32(0) + be32(UInt32(records.count)) + be32(1) + be32(pageSize)
-
-    var root = be32(3) + be32(0)
-    let addresses = [address(offset: rootOffset, width: rootWidth),
-                     address(offset: nodeOffset, width: nodeWidth),
-                     address(offset: dsdbOffset, width: dsdbWidth)]
-    for a in addresses { root += be32(a) }
-    root += Data(count: (256 - addresses.count) * 4) // the address table is kept in pages of 256
-    root += be32(1) + Data([4]) + fourCC("DSDB") + be32(2) // table of contents
-    // Free lists, one per width 0...31: what is left of the 2 GiB space after
-    // the blocks above were split off.
-    for width in UInt32(0)..<32 {
-        if (6...10).contains(width) || (13...30).contains(width) {
-            root += be32(1) + be32(1 << width)
-        } else {
-            root += be32(0)
+    var encodedSize: Int {
+        switch self {
+        case .leaf(let rs): return rs.reduce(8) { $0 + $1.encoded().count }
+        case .internal(let pairs, _): return pairs.reduce(8) { $0 + 4 + $1.1.encoded().count }
         }
     }
-    guard root.count <= 1 << rootWidth else { throw Failure("allocator root block too large") }
+}
 
-    var space = Data(count: Int(nodeOffset + pageSize))
+/// Builds a balanced B-tree over the sorted records. When every record fits
+/// in one page, that is a single leaf, which is what Finder writes for a
+/// small folder. Otherwise the records are packed into leaves in order, the
+/// record between two leaves goes up a level as their separator, and the
+/// separators are packed the same way, until one node holds the rest. Every
+/// leaf is at the same depth and no node is empty. It fails, with a message,
+/// only for shapes this layout can't have: two neighbouring records too large
+/// to share a page with nothing between them, or more than about 250 nodes
+/// (the allocator's root block is one 2048-byte block).
+func buildTree(_ records: [Record]) throws -> (root: Node, levels: Int) {
+    for r in records where 8 + 4 + r.encoded().count > pageSize {
+        throw Failure("record \(r.name) \(r.code) is \(r.encoded().count) bytes, too large for a \(pageSize)-byte node")
+    }
+    // Pack items into groups: each group fills a node; the item after a full
+    // group separates it from the next. Item sizes include what the node
+    // stores per item (4 bytes for a child pointer in an internal node).
+    func pack<T>(_ items: [T], size: (T) -> Int) throws -> (groups: [[T]], separators: [T]) {
+        var groups: [[T]] = [[]], seps: [T] = []
+        var used = 8, i = 0
+        while i < items.count {
+            let s = size(items[i])
+            if used + s <= pageSize || groups[groups.count - 1].isEmpty {
+                groups[groups.count - 1].append(items[i]); used += s; i += 1
+            } else if i + 1 < items.count {
+                seps.append(items[i]); groups.append([]); used = 8; i += 1
+            } else {
+                // The last item doesn't fit: it starts a new group, and the
+                // previous group's last item becomes the separator.
+                guard groups[groups.count - 1].count > 1 else {
+                    throw Failure("cannot build a B-tree: two neighbouring records don't fit one page together and nothing can go between them")
+                }
+                seps.append(groups[groups.count - 1].removeLast())
+                groups.append([items[i]]); i += 1
+            }
+        }
+        return (groups, seps)
+    }
+
+    let level = try pack(records) { $0.encoded().count }
+    var nodes: [Node] = level.groups.map { .leaf($0) }
+    var seps = level.separators
+    var levels = 0
+    while nodes.count > 1 {
+        // Pair each separator with the node to its left; the last node is the
+        // rightmost child. Then pack those pairs into internal nodes.
+        let pairs = Array(zip(nodes.dropLast(), seps))
+        var last = nodes[nodes.count - 1]
+        let packed = try pack(pairs) { 4 + $0.1.encoded().count }
+        var upper: [Node] = []
+        // Each group of pairs is one internal node; its rightmost child is
+        // the left child of the separator that follows it (or, for the last
+        // group, the level's last node).
+        for (gi, group) in packed.groups.enumerated() {
+            let right: Node = gi < packed.separators.count ? packed.separators[gi].0 : last
+            upper.append(.internal(group, right))
+        }
+        last = upper[upper.count - 1]
+        nodes = upper
+        seps = packed.separators.map { $0.1 }
+        levels += 1
+    }
+    return (nodes[0], levels)
+}
+
+func dsStore(records: [Record]) throws -> Data {
+    let tree = try buildTree(records)
+
+    // Give each node a block, in order: block 0 is the allocator's root
+    // block (2048 bytes at 2048), block 1 the "DSDB" header (32 bytes at 32),
+    // then one 4096-byte block per node, at 4096, 8192, ... The file header
+    // occupies 32 bytes at 0. With one node this is the layout of a new
+    // store as Mac::Finder::DSStore and mac_alias's ds_store describe it.
+    let rootOffset: UInt32 = 2048, rootWidth: UInt32 = 11
+    let dsdbOffset: UInt32 = 32, dsdbWidth: UInt32 = 5
+    var nodeBlocks: [Data] = []
+    func place(_ node: Node) -> UInt32 {
+        let id = UInt32(2 + nodeBlocks.count)
+        nodeBlocks.append(Data())
+        var d: Data
+        switch node {
+        case .leaf(let rs):
+            d = be32(0) + be32(UInt32(rs.count))
+            for r in rs { d += r.encoded() }
+        case .internal(let pairs, let right):
+            var body = Data()
+            for (child, r) in pairs { body += be32(place(child)) + r.encoded() }
+            d = be32(place(right)) + be32(UInt32(pairs.count)) + body
+        }
+        precondition(d.count <= pageSize)
+        nodeBlocks[Int(id) - 2] = d
+        return id
+    }
+    let rootNode = place(tree.root)
+
+    let dsdb = be32(rootNode) + be32(UInt32(tree.levels)) + be32(UInt32(records.count))
+        + be32(UInt32(nodeBlocks.count)) + be32(UInt32(pageSize))
+
+    var allocated: [(offset: UInt32, width: UInt32)] = [(0, 5), (dsdbOffset, dsdbWidth), (rootOffset, rootWidth)]
+    var addresses = [address(offset: rootOffset, width: rootWidth), address(offset: dsdbOffset, width: dsdbWidth)]
+    for i in nodeBlocks.indices {
+        let offset = UInt32(4096 * (i + 1))
+        allocated.append((offset, 12))
+        addresses.append(address(offset: offset, width: 12))
+    }
+    // Free lists, one per width 0...31: the buddy blocks of the 2 GiB space
+    // that hold none of the blocks above.
+    var free = [[UInt32]](repeating: [], count: 32)
+    func split(_ offset: UInt32, _ width: UInt32) {
+        let end = UInt64(offset) + (1 << UInt64(width))
+        if allocated.contains(where: { $0.offset == offset && $0.width == width }) { return }
+        if !allocated.contains(where: { UInt64($0.offset) < end && UInt64($0.offset) + (1 << UInt64($0.width)) > UInt64(offset) }) {
+            free[Int(width)].append(offset); return
+        }
+        split(offset, width - 1)
+        split(offset + (1 << (width - 1)), width - 1)
+    }
+    split(0, 31)
+
+    var root = be32(UInt32(addresses.count)) + be32(0)
+    for a in addresses { root += be32(a) }
+    root += Data(count: ((256 - addresses.count % 256) % 256) * 4) // the address table is kept in pages of 256
+    root += be32(1) + Data([4]) + fourCC("DSDB") + be32(1) // table of contents: DSDB is block 1
+    for list in free {
+        root += be32(UInt32(list.count))
+        for o in list { root += be32(o) }
+    }
+    guard root.count <= 1 << rootWidth else { throw Failure("the allocator's root block would need \(root.count) bytes, more than \(1 << rootWidth)") }
+
+    var space = Data(count: 4096 * (nodeBlocks.count + 1))
     func put(_ d: Data, at offset: UInt32) { space.replaceSubrange(Int(offset)..<(Int(offset) + d.count), with: d) }
-    // Header: root block offset and size (twice), then 16 bytes that Finder
-    // writes and nothing reads; these are the values Finder-written files hold.
-    let header = fourCC("Bud1") + be32(rootOffset) + be32(UInt32(root.count)) + be32(rootOffset)
+    // Header: root block offset, its size (the whole block, as Finder writes
+    // it) and the offset again, then 16 bytes that Finder writes and nothing
+    // reads; these are the values Finder-written files hold.
+    let header = fourCC("Bud1") + be32(rootOffset) + be32(1 << rootWidth) + be32(rootOffset)
         + Data([0x00, 0x00, 0x10, 0x0c, 0x00, 0x00, 0x00, 0x87, 0x00, 0x00, 0x20, 0x0b, 0x00, 0x00, 0x00, 0x00])
     put(header, at: 0)
     put(dsdb, at: dsdbOffset)
     put(root, at: rootOffset)
-    put(node, at: nodeOffset)
+    for (i, d) in nodeBlocks.enumerated() { put(d, at: UInt32(4096 * (i + 1))) }
     return be32(1) + space
+}
+
+/// What a .DS_Store holds: its records in order, and each B-tree node's use.
+struct Store {
+    var records: [Record] = []
+    var levels = 0
+    var nodes: [(id: UInt32, leaf: Bool, used: Int)] = []
+
+    var summary: String {
+        let parts = nodes.map { "block \($0.id) \($0.leaf ? "leaf" : "internal") \($0.used) of \(pageSize) bytes (\(pageSize - $0.used) free)" }
+        return "B-tree: \(nodes.count) node\(nodes.count == 1 ? "" : "s"), \(levels) internal level\(levels == 1 ? "" : "s"): " + parts.joined(separator: "; ")
+    }
 }
 
 /// Reads any .DS_Store (not only ones written above): follows the allocator's
 /// table of contents to the DSDB B-tree and returns every record in order.
-func readDSStore(_ file: Data) throws -> [Record] {
+func readDSStore(_ file: Data) throws -> Store {
     var r = Reader(file)
     guard try r.u32() == 1, try r.fourCC() == "Bud1" else { throw Failure("not a .DS_Store (no Bud1 header)") }
     let rootOffset = try r.u32()
@@ -461,29 +588,58 @@ func readDSStore(_ file: Data) throws -> [Record] {
         let name = String(decoding: try root.bytes(len), as: UTF8.self)
         toc[name] = try root.u32()
     }
+    // The allocated blocks, the free lists and the 32-byte file header must
+    // tile the allocator's 2 GiB space exactly, with each block aligned.
+    var spans: [(Int, Int)] = [(0, 32)]
+    for a in addresses { let b = block(a); spans.append((b.offset - 4, b.size)) }
+    for width in 0..<32 {
+        for _ in 0..<Int(try root.u32()) { spans.append((Int(try root.u32()), 1 << width)) }
+    }
+    spans.sort { $0.0 < $1.0 }
+    var next = 0
+    for (offset, size) in spans {
+        guard offset == next, offset % size == 0 else { throw Failure("the allocator's blocks don't tile its space (at offset \(offset))") }
+        next = offset + size
+    }
+    guard next == 1 << 31 else { throw Failure("the allocator's blocks end at \(next), not 2 GiB") }
+
     guard let dsdbID = toc["DSDB"], Int(dsdbID) < addresses.count else { throw Failure("no DSDB entry") }
     var dsdb = Reader(file, at: block(addresses[Int(dsdbID)]).offset)
     let rootNode = try dsdb.u32()
-    _ = try dsdb.u32() // levels
+    var store = Store()
+    store.levels = Int(try dsdb.u32())
     let recordCount = try dsdb.u32()
-    _ = try dsdb.u32() // nodes
+    let nodeCount = try dsdb.u32()
     _ = try dsdb.u32() // page size
 
-    var records: [Record] = []
+    var leafDepths = Set<Int>()
     func walk(_ id: UInt32, depth: Int) throws {
         guard depth < 16, Int(id) < addresses.count else { throw Failure("bad B-tree node \(id)") }
-        var n = Reader(file, at: block(addresses[Int(id)]).offset)
+        let start = block(addresses[Int(id)]).offset
+        var n = Reader(file, at: start)
         let p = try n.u32()
         let c = try n.u32()
+        let index = store.nodes.count
+        store.nodes.append((id, p == 0, 0))
+        if p == 0 { leafDepths.insert(depth) }
         for _ in 0..<c {
-            if p != 0 { try walk(try n.u32(), depth: depth + 1) }
-            records.append(try Record.decode(&n))
+            if p != 0 {
+                let child = try n.u32()
+                let saved = n.pos
+                try walk(child, depth: depth + 1)
+                n.pos = saved
+            }
+            store.records.append(try Record.decode(&n))
         }
+        store.nodes[index].used = n.pos - start
         if p != 0 { try walk(p, depth: depth + 1) }
     }
     try walk(rootNode, depth: 0)
-    guard records.count == Int(recordCount) else { throw Failure("DSDB says \(recordCount) records, found \(records.count)") }
-    return records
+    guard store.records.count == Int(recordCount) else { throw Failure("DSDB says \(recordCount) records, found \(store.records.count)") }
+    guard store.nodes.count == Int(nodeCount) else { throw Failure("DSDB says \(nodeCount) nodes, found \(store.nodes.count)") }
+    guard leafDepths == [store.levels] else { throw Failure("leaves at depths \(leafDepths.sorted()), but DSDB says \(store.levels) internal levels") }
+    guard store.nodes.allSatisfy({ $0.used <= pageSize }) else { throw Failure("a node is larger than a page") }
+    return store
 }
 
 // MARK: - Commands
@@ -527,11 +683,17 @@ func resolve(alias: Data) -> String? {
 func check(volume: String) throws {
     let path = volume + "/.DS_Store"
     guard let file = FileManager.default.contents(atPath: path) else { throw Failure("cannot read \(path)") }
-    let records = try readDSStore(file)
+    let store = try readDSStore(file)
+    let records = store.records
     let backgroundPath = URL(fileURLWithPath: volume).appendingPathComponent(Layout.backgroundFolder)
         .appendingPathComponent(Layout.backgroundFile).resolvingSymlinksInPath().path
     var problems: [String] = []
     print("\(path): \(file.count) bytes, \(records.count) records")
+    print(store.summary)
+    // The sorted order, as written, also makes a valid B-tree's in-order walk.
+    if store.records.map({ "\($0.name) \($0.code)" }) != store.records.sorted(by: recordOrder).map({ "\($0.name) \($0.code)" }) {
+        problems.append("the records are not in Finder's order")
+    }
     for rec in records {
         var line = "  \(rec.name.debugDescription) \(rec.code) "
         switch (rec.code, rec.value) {
@@ -602,6 +764,35 @@ func check(volume: String) throws {
     print("The window layout is as intended.")
 }
 
+/// Writes stores of many shapes in memory and reads each back: one leaf, and
+/// trees that must split into several nodes and levels. Fails unless every
+/// store reads back with the same records in order, balanced, with every node
+/// within a page and the allocator's blocks tiling its space.
+func selftest() throws {
+    func record(_ i: Int, _ size: Int) -> Record {
+        Record(name: String(format: "item %03d", i), code: "Iloc", value: .blob(Data(repeating: UInt8(i % 251), count: size)))
+    }
+    var cases: [(String, [Record])] = [
+        ("the layout's shape, one leaf", try layoutRecords(alias: Data(count: 444), bookmark: Data(count: 2716))),
+        ("the layout's shape, bookmark grown to 3600 bytes", try layoutRecords(alias: Data(count: 444), bookmark: Data(count: 3600))),
+        ("the layout's shape, alias at 3000 bytes and bookmark at 3800", try layoutRecords(alias: Data(count: 3000), bookmark: Data(count: 3800))),
+    ]
+    var seed: UInt64 = 0x5eed
+    func random(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % n }
+    for n in [1, 3, 4, 5, 10, 50, 400] {
+        cases.append(("\(n) records of random sizes", (0..<n).map { record($0, 1 + random(1990)) }))
+    }
+    cases.append(("1000 small records", (0..<1000).map { record($0, 16) }))
+    cases.append(("2 small records", [record(0, 100), record(1, 100)]))
+    cases.append(("3 records of 4000 bytes", (0..<3).map { record($0, 4000) }))
+    for (name, records) in cases {
+        let sorted = records.sorted(by: recordOrder)
+        let store = try readDSStore(try dsStore(records: sorted))
+        guard store.records.map({ $0.encoded() }) == sorted.map({ $0.encoded() }) else { throw Failure("selftest \(name): records differ") }
+        print("selftest \(name): \(store.nodes.count) node\(store.nodes.count == 1 ? "" : "s"), \(store.levels) internal level\(store.levels == 1 ? "" : "s"), read back")
+    }
+}
+
 func write(volume: String) throws {
     let records = try layoutRecords(alias: try backgroundAlias(volume: volume), bookmark: try backgroundBookmark(volume: volume))
     let url = URL(fileURLWithPath: volume).appendingPathComponent(".DS_Store")
@@ -615,8 +806,9 @@ do {
     case (3, "background"): try writeBackground(dir: args[2])
     case (3, "write"): try write(volume: args[2])
     case (3, "check"): try check(volume: args[2])
+    case (2, "selftest"): try selftest()
     default:
-        FileHandle.standardError.write(Data("usage: dmg-layout background DIR | write VOLUME | check VOLUME\n".utf8))
+        FileHandle.standardError.write(Data("usage: dmg-layout background DIR | write VOLUME | check VOLUME | selftest\n".utf8))
         exit(2)
     }
 } catch {
