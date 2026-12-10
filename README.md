@@ -53,8 +53,6 @@ If the organization requires SAML single sign-on, GitHub's documentation says yo
 
 **Signing out.** Sign out removes the token from the Keychain on this Mac only. It does not revoke the token on GitHub. To revoke it, open GitHub, then Settings, Applications, Authorized OAuth Apps, and revoke PR Bar.
 
-Sign-in has not been tried against GitHub in the writing of this section. It describes what the code does.
-
 ### Use a personal access token instead
 
 In settings, the "Use a personal access token instead" disclosure opens a field for a token. Press Return or click Save. A token saved this way shows as "Using a personal access token", with a Remove token button. Create one as described below.
