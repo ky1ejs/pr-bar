@@ -19,9 +19,12 @@ final class SettingsViewModel {
     private(set) var errorMessage: String?
 
     @ObservationIgnored private let store: any TokenStore
+    /// Called after a token is saved or removed.
+    @ObservationIgnored private let onTokenChange: () -> Void
 
-    init(store: any TokenStore) {
+    init(store: any TokenStore, onTokenChange: @escaping () -> Void = {}) {
         self.store = store
+        self.onTokenChange = onTokenChange
     }
 
     /// Whether a token is known to be stored.
@@ -60,6 +63,7 @@ final class SettingsViewModel {
             input = ""
             status = .stored
             errorMessage = nil
+            onTokenChange()
         } catch {
             errorMessage = "Couldn't save the token to the Keychain."
         }
@@ -70,6 +74,7 @@ final class SettingsViewModel {
             try store.delete()
             status = .notStored
             errorMessage = nil
+            onTokenChange()
         } catch {
             errorMessage = "Couldn't remove the token from the Keychain."
         }

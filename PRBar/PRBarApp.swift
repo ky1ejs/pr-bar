@@ -2,14 +2,21 @@ import SwiftUI
 
 @main
 struct PRBarApp: App {
-    /// Created once. It reads the Keychain only when the user opens settings.
-    @State private var settings = SettingsViewModel(store: KeychainTokenStore())
+    /// Created once. While hosting unit tests it uses no Keychain item and
+    /// no network, and loads nothing (see `LaunchMode.testHost`).
+    @State private var model: AppModel
+
+    init() {
+        let model = AppModel(mode: LaunchMode.detect())
+        _model = State(initialValue: model)
+        model.start()
+    }
 
     var body: some Scene {
         MenuBarExtra {
-            PlaceholderView(settings: settings)
+            PopoverView(store: model.store, settings: model.settings)
         } label: {
-            Label(MenuBarLabel.title(reviewRequestCount: nil), systemImage: "arrow.triangle.pull")
+            MenuBarLabel(reviewRequestCount: model.store.reviewRequestedCount)
         }
         .menuBarExtraStyle(.window)
     }
