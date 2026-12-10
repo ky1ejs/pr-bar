@@ -57,6 +57,12 @@ If the organization requires SAML single sign-on, GitHub's documentation says yo
 
 In settings, the "Use a personal access token instead" disclosure opens a field for a token. Press Return or click Save. A token saved this way shows as "Using a personal access token", with a Remove token button. Create one as described below.
 
+## Updates
+
+PR Bar updates itself with [Sparkle](https://sparkle-project.org). It checks GitHub for a new release about once a day, and offers to install it. Settings has "Check for Updates…", an "Automatically check for updates" switch, and shows the version you are running. Every update is signed with the project's update key, and PR Bar installs only an update whose signature matches. Update checks fetch `https://github.com/ky1ejs/pr-bar/releases/latest/download/appcast.xml`, which names the latest release's zip.
+
+In-app updates start with the first release that has Sparkle in it. Older releases (v0.2.0 and earlier) can't update themselves: download the latest release once by hand, as in [Install a release](#install-a-release), and it updates itself from then on.
+
 ## Create a token
 
 This is the alternative to signing in. PR Bar uses a personal access token that you paste into its settings. It asks GitHub's GraphQL API for pull requests matching `is:pr is:open author:@me archived:false` and `is:pr is:open review-requested:@me archived:false`. For each result it reads the title, URL, draft flag, creation and update times, review decision, repository name, author, and the combined status of the latest commit. It never writes to GitHub, with either kind of token.
@@ -174,7 +180,7 @@ xcodegen generate
 xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'platform=macOS' -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY=- build
 ```
 
-`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The Release configuration signs with a Developer ID certificate that only the release workflow has; `CODE_SIGN_IDENTITY=-` signs your build ad hoc instead. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS opens it without a warning even though it is not notarized.
+`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The Release configuration signs with a Developer ID certificate that only the release workflow has; `CODE_SIGN_IDENTITY=-` signs your build ad hoc instead. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS opens it without a warning even though it is not notarized. Sparkle's documentation warns that an ad hoc signed app with the hardened runtime (which Release turns on) may not be allowed to load Sparkle; if your build quits at launch, add `ENABLE_HARDENED_RUNTIME=NO` to the command. This was not tried while writing this.
 
 To run it, either open the app from the command line:
 
