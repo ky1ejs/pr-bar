@@ -10,9 +10,9 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 - `xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Both are git-ignored: change `project.yml`, never the generated files.
 - CI (`.github/workflows/ci.yml`) runs the same command on the GitHub-hosted `macos-26` runner with Xcode 26.6. The project must also build with Xcode 27.1 locally, so use no API or language feature that only one of them has.
-- CI installs xcodegen 2.49.0 from its GitHub release, checked against a SHA-256 written in the workflow. Local builds should use 2.49.0 or newer.
+- CI pins xcodegen 2.49.0, installed from its GitHub release and checked against a SHA-256 written in the workflow. Older local installs also work: 2.44.1 was checked, and it generates a project that differs only in metadata and still builds and tests.
 - Deployment target: macOS 14. Swift language mode: 6.
-- `project.yml` sets `settingPresets: none` and spells out every build setting, so any xcodegen install generates the same project.
+- `project.yml` sets `settingPresets: none` and spells out every build setting, so an install that can't find its presets still generates a project that builds. Different xcodegen versions do not generate byte-identical projects.
 
 ## Layout
 
@@ -20,7 +20,12 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 - `PRBar/`: app sources. `PRBarApp.swift` is the entry point: a `MenuBarExtra` with `.menuBarExtraStyle(.window)`.
 - `PRBarTests/`: unit tests, written with Swift Testing.
 - `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`.
+- `.github/workflows/release.yml`: on every push to `main`, tags and publishes a release when the version has none (see Releasing).
 - `.loop/settings.md`: settings for the agent loop that works on this repo.
+
+## Releasing
+
+Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then builds, tests and ad hoc signs the app, tags `v<version>` on that commit and publishes a GitHub release with `PRBar-v<version>.zip`. The build number is the workflow run number. Never push a tag by hand. A push to `main` whose version is already released does nothing.
 
 ## Constraints
 
