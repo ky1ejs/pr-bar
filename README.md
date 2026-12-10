@@ -20,7 +20,7 @@ A release is made when a change that bumps the version in `project.yml` is merge
 2. Move `PRBar.app` to your Applications folder.
 3. Open `PRBar.app`. macOS blocks it, because the app is ad hoc signed and not notarized. The wording of the alert depends on the macOS version. Close the alert. Do not choose Move to Trash.
 4. **macOS 14:** in Finder, Control-click (or right-click) `PRBar.app` and choose Open from the shortcut menu, then click Open in the dialog. Do not start the app from Launchpad, which has no shortcut menu.
-5. **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. Enter your login password, then click OK.
+5. **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. macOS may then ask you to confirm and to enter your login password; the exact prompts depend on the macOS version.
 
 macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
 
@@ -32,15 +32,15 @@ PR Bar signs in with a personal access token that you paste into its settings. I
 
 Create the token under GitHub, Settings, Developer settings, Personal access tokens.
 
-**Classic token.** This is the option known to work.
+**Classic token.** Its scopes are documented, so this is the recommended option. No token was tested against GitHub while writing this section.
 
-- For public repositories only, select no scopes. GitHub documents that a token with no scope has read-only access to public information.
+- For public repositories only, select `public_repo`, which is what GitHub's GraphQL guide names for public repositories. It also grants write access to public repositories. A token with no scopes has read-only access to public information and may be enough, but that is not confirmed for the queries PR Bar makes.
 - For private repositories, select `repo`. It is broad: it grants read and write access to code, commit statuses and more. PR Bar only reads, but classic tokens have no read-only scope for private repositories, so `repo` is the smallest scope that reaches them.
 - No other scope is needed.
 
-A classic token sees every repository your account can see, in all of your organizations.
+A classic token is not tied to one owner: it can reach repositories across your account and organizations, within its scopes. An organization can still hide its repositories from the token until it is authorized for SAML single sign-on (below), and an organization can restrict classic tokens altogether.
 
-**Fine-grained token.** Choose a resource owner. A token has one resource owner and can only reach what that owner owns, so a fine-grained token cannot cover several organizations at once; use a classic token for that. Give the token access to the repositories you want, and set these repository permissions to read-only:
+**Fine-grained token.** Choose a resource owner. A token has one resource owner, and it can read private repositories only for that owner. It always has read-only access to public repositories on GitHub. To see private pull requests from several organizations with one token, use a classic token. Give the token access to the repositories you want, and set these repository permissions to read-only:
 
 - Pull requests
 - Commit statuses
