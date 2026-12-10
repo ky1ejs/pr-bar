@@ -47,9 +47,9 @@ When it works, settings says "Signed in with GitHub", with a Sign out button.
 
 **Scope.** PR Bar asks for the `repo` scope, so that pull requests in private repositories are included. `repo` grants read and write access, because GitHub has no read-only scope for private repositories. PR Bar only reads. If GitHub grants less than `repo`, settings says "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
 
-**Organizations.** An organization may restrict which OAuth apps its members can use. GitHub's documentation says that with OAuth app access restrictions, members can't authorize an OAuth app to reach the organization's resources until an owner approves it. Members can ask the owners, who are notified. An owner approves PR Bar in the organization's Settings, under Third-party Access, OAuth app policy, with Review and Grant access. Until then, the organization's pull requests may be missing. GitHub's documentation does not say how PR Bar would show that, and it was not tried.
+**Organizations.** An organization may restrict which OAuth apps its members can use. Until an owner approves PR Bar, it can read only that organization's public repositories, so pull requests in its private repositories are missing. To ask for approval, open GitHub, then Settings, Applications, Authorized OAuth Apps, PR Bar, and under the organization choose Request access, then Request approval from owners. An owner approves it in the organization's Settings, under Third-party Access, OAuth app policy, with Review and Grant access. These steps follow GitHub's documentation and were not tried with PR Bar.
 
-If the organization requires SAML single sign-on, GitHub's documentation says you need an active SSO session when you authorize an OAuth app, and that after SSO is first enforced you must reauthorize apps you authorized earlier. You can start a session at `https://github.com/orgs/ORGANIZATION-NAME/sso`. The documentation gives no click-by-click steps for authorizing an OAuth app for one organization, so follow what GitHub shows during authorization. GitHub may hide pull requests from an organization that has not authorized PR Bar. If its error mentions SAML, PR Bar says so (see [Partial results](#partial-results)).
+If the organization requires SAML single sign-on, GitHub's documentation says you need an active SSO session when you authorize an OAuth app. If that organization's pull requests are missing and PR Bar's note mentions SAML (see [Partial results](#partial-results)), start a session at `https://github.com/orgs/ORGANIZATION-NAME/sso`, then sign out of PR Bar and sign in again. This was not tried with PR Bar.
 
 **Signing out.** Sign out removes the token from the Keychain on this Mac only. It does not revoke the token on GitHub. To revoke it, open GitHub, then Settings, Applications, Authorized OAuth Apps, and revoke PR Bar.
 
@@ -123,7 +123,7 @@ If a refresh fails, the last loaded list stays on screen with a note above it. T
 
 ### Partial results
 
-GitHub can return some results and an error for the rest. When that happens, PR Bar lists what it got and shows a note that some pull requests are hidden. If GitHub's error mentions SAML, the note says an organization requires SAML single sign-on and the token isn't authorized for it. Authorize the token for that organization on GitHub. Hidden pull requests are not counted in the menu bar.
+GitHub can return some results and an error for the rest. When that happens, PR Bar lists what it got and shows a note that some pull requests are hidden. If GitHub's error mentions SAML, the note says an organization requires SAML single sign-on and the token isn't authorized for it. If you signed in with GitHub, see [Sign in with GitHub](#sign-in-with-github) for what to do. If you pasted a personal access token, authorize it for that organization (see [Create a token](#create-a-token)). Hidden pull requests are not counted in the menu bar.
 
 ### Notifications
 
@@ -151,7 +151,7 @@ The "Launch at login" switch in settings registers PR Bar as a login item with `
 
 Click the gear in the popover. Settings has:
 
-- The GitHub account: Sign in with GitHub, or the signed-in state with Sign out (see [Sign in with GitHub](#sign-in-with-github)). Under it, the personal access token field, which never shows the stored token.
+- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
 - The launch at login switch.
 - The notifications switch.
 
