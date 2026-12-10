@@ -7,9 +7,22 @@
 /// - A section that failed to load (nil results) leaves its baseline alone
 ///   and notifies nothing. In a refresh where one section loads and the other
 ///   fails, the one that loaded is compared and notifies as usual.
-/// - A section whose results are partial (GitHub hid some pull requests, for
-///   example behind SAML) can add to its baseline but removes from it only
-///   the pull requests it shows: one that is missing may only be hidden.
+/// - Partial results (GitHub hid some pull requests, for example behind SAML)
+///   are read like full ones: what they show is the baseline. A token that
+///   isn't SSO-authorized for an org has the same pull requests hidden on
+///   every load, so those never enter the baseline, and the ones it shows
+///   are reported faithfully; that keeps "leaves and comes back notifies
+///   again" working for everything the user can see. The remaining edge: a
+///   pull request shown in one load and hidden in the next (SSO access
+///   lapsing or being granted between loads) is taken as having left, and
+///   notifies again when it is shown again.
+/// - A full page (`GitHubClient.pageSize` results, counting the ones GitHub
+///   hid) may not be the whole list, so absence from it doesn't count as
+///   leaving: the section adds what it shows to its baseline and removes only
+///   what it shows no longer matching. The remaining edge: a pull request that
+///   really leaves and comes back while the list stays at or above the page
+///   size doesn't notify again. The first load below a full page sets the
+///   baseline to what it shows.
 ///
 /// "Review requested" notifies for each pull request not in its baseline, so
 /// one that leaves and comes back notifies again. "Authored" notifies for each
@@ -61,7 +74,7 @@ struct NotificationTracker: Equatable, Sendable {
 
         var seen = Set<PullRequest.ID>()
         let added = matches.filter { !baseline.contains($0.id) && seen.insert($0.id).inserted }
-        if results.isPartial {
+        if results.pullRequests.count + results.partialErrors.count >= GitHubClient.pageSize {
             let shown = Set(results.pullRequests.map(\.id))
             return (baseline.subtracting(shown).union(matchIDs), added)
         }

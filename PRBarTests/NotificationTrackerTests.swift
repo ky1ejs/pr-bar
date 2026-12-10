@@ -17,6 +17,11 @@ private func authored(_ statuses: KeyValuePairs<String, CIStatus>, partial: Bool
     results(statuses.map { makePullRequest(id: $0.key, ciStatus: $0.value) }, partial: partial)
 }
 
+/// Review requests `r<lower>` up to `r<upper - 1>`.
+private func page(_ range: Range<Int>) -> SearchResults {
+    results(range.map { makePullRequest(id: "r\($0)") })
+}
+
 private extension [PullRequestNotification] {
     var summary: [String] { map(\.id) }
 }
@@ -157,24 +162,103 @@ struct NotificationTrackerTests {
 
     // MARK: - Partial results
 
-    @Test func partialResultsDoNotDropHiddenReviewRequests() {
+    @Test func reviewRequestReentryNotifiesAgainWhenEveryLoadIsPartial() {
+        // A token not SSO-authorized for one org: every search is partial,
+        // and the same pull requests are hidden each time.
         var tracker = NotificationTracker()
-        _ = tracker.update(reviewRequested: review("r1", "r2"), authored: nil)
-        // r2 is hidden this time: it isn't taken as having left.
-        let partial = results([makePullRequest(id: "r1"), makePullRequest(id: "r3")], partial: true)
-        #expect(tracker.update(reviewRequested: partial, authored: nil).summary == ["reviewRequested-r3"])
-        #expect(tracker.reviewRequested == ["r1", "r2", "r3"])
-        // Shown again: no second notification.
-        #expect(tracker.update(reviewRequested: review("r1", "r2", "r3"), authored: nil).isEmpty)
+        _ = tracker.update(reviewRequested: results([], partial: true), authored: nil)
+        let r1 = results([makePullRequest(id: "r1")], partial: true)
+        #expect(tracker.update(reviewRequested: r1, authored: nil).summary == ["reviewRequested-r1"])
+        #expect(tracker.update(reviewRequested: results([], partial: true), authored: nil).isEmpty)
+        #expect(tracker.update(reviewRequested: r1, authored: nil).summary == ["reviewRequested-r1"])
     }
 
-    @Test func partialResultsUpdateTheChecksTheyShow() {
+    @Test func authoredReentryNotifiesAgainWhenEveryLoadIsPartial() {
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: nil, authored: authored([:], partial: true))
+        let failing = authored(["a1": .failure], partial: true)
+        #expect(tracker.update(reviewRequested: nil, authored: failing).summary == ["checksFailed-a1"])
+        #expect(tracker.update(reviewRequested: nil, authored: authored([:], partial: true)).isEmpty)
+        #expect(tracker.update(reviewRequested: nil, authored: failing).summary == ["checksFailed-a1"])
+    }
+
+    @Test func aPullRequestThatBecomesHiddenIsTakenAsHavingLeft() {
+        // The accepted edge: a partial load is read like a full one, so a
+        // pull request shown, then hidden, then shown again notifies again.
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: review("r1", "r2"), authored: nil)
+        let partial = results([makePullRequest(id: "r1"), makePullRequest(id: "r3")], partial: true)
+        #expect(tracker.update(reviewRequested: partial, authored: nil).summary == ["reviewRequested-r3"])
+        #expect(tracker.reviewRequested == ["r1", "r3"])
+        #expect(tracker.update(reviewRequested: review("r1", "r2", "r3"), authored: nil).summary == ["reviewRequested-r2"])
+    }
+
+    @Test func aFailingPullRequestThatBecomesHiddenNotifiesAgainWhenShown() {
         var tracker = NotificationTracker()
         _ = tracker.update(reviewRequested: nil, authored: authored(["a1": .failure, "a2": .failure]))
         // a1 shows as passing, a2 is hidden.
         _ = tracker.update(reviewRequested: nil, authored: authored(["a1": .success], partial: true))
-        #expect(tracker.failingChecks == ["a2"])
+        #expect(tracker.failingChecks == [])
         let posted = tracker.update(reviewRequested: nil, authored: authored(["a1": .failure, "a2": .failure]))
+        #expect(posted.summary == ["checksFailed-a1", "checksFailed-a2"])
+    }
+
+    // MARK: - Full pages
+
+    @Test func aPullRequestThatFallsOffAFullPageDoesNotNotifyWhenItComesBack() {
+        let size = GitHubClient.pageSize
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: page(0..<size), authored: nil)
+        // r0 drops off the end of a full page; r50 is new.
+        #expect(tracker.update(reviewRequested: page(1..<(size + 1)), authored: nil).summary == ["reviewRequested-r\(size)"])
+        #expect(tracker.update(reviewRequested: page(0..<size), authored: nil).isEmpty)
+    }
+
+    @Test func aPullRequestThatLeavesWhileThePageStaysFullDoesNotNotifyWhenItComesBack() {
+        // The accepted edge: while the list fills the page, absence isn't
+        // read as leaving, so a real leave and return goes unnoticed.
+        let size = GitHubClient.pageSize
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: page(0..<size), authored: nil)
+        _ = tracker.update(reviewRequested: page(1..<(size + 1)), authored: nil)
+        _ = tracker.update(reviewRequested: page(1..<(size + 1)), authored: nil)
+        #expect(tracker.update(reviewRequested: page(0..<size), authored: nil).isEmpty)
+    }
+
+    @Test func aPageShorterThanFullIsTheWholeListAgain() {
+        let size = GitHubClient.pageSize
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: page(0..<size), authored: nil)
+        _ = tracker.update(reviewRequested: page(1..<(size + 1)), authored: nil)
+        // Below the page size the list is complete: r0 has left.
+        _ = tracker.update(reviewRequested: page(1..<size), authored: nil)
+        #expect(tracker.reviewRequested == Set((1..<size).map { "r\($0)" }))
+        #expect(tracker.update(reviewRequested: page(0..<size), authored: nil).summary == ["reviewRequested-r0"])
+    }
+
+    @Test func hiddenResultsCountTowardsAFullPage() {
+        // 49 shown and 1 hidden fill the page: the list may go on past it.
+        let size = GitHubClient.pageSize
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: page(0..<size), authored: nil)
+        let shown = results((1..<size).map { makePullRequest(id: "r\($0)") }, partial: true)
+        #expect(tracker.update(reviewRequested: shown, authored: nil).isEmpty)
+        #expect(tracker.reviewRequested?.contains("r0") == true)
+        #expect(tracker.update(reviewRequested: page(0..<size), authored: nil).isEmpty)
+    }
+
+    @Test func aFullPageUpdatesTheChecksItShows() {
+        let size = GitHubClient.pageSize
+        var tracker = NotificationTracker()
+        func checks(_ range: Range<Int>, failing: Set<Int>) -> SearchResults {
+            results(range.map { makePullRequest(id: "a\($0)", ciStatus: failing.contains($0) ? .failure : .success) })
+        }
+        _ = tracker.update(reviewRequested: nil, authored: checks(0..<size, failing: [0, 1]))
+        // a0 falls off the page; a1 shows as passing.
+        _ = tracker.update(reviewRequested: nil, authored: checks(1..<(size + 1), failing: []))
+        #expect(tracker.failingChecks == ["a0"])
+        // a0 comes back still failing: not new. a1 fails again: new.
+        let posted = tracker.update(reviewRequested: nil, authored: checks(0..<size, failing: [0, 1]))
         #expect(posted.summary == ["checksFailed-a1"])
     }
 
