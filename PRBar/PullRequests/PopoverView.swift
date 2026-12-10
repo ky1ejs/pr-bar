@@ -27,6 +27,7 @@ struct PopoverView: View {
     }
 
     private func popoverOpened() {
+        settings.popoverOpened(settingsShowing: showingSettings)
         Task { await store.popoverOpened() }
     }
 

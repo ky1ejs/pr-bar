@@ -65,6 +65,13 @@ final class SettingsViewModel {
         }
     }
 
+    /// Called each time the popover opens. While settings is showing, the
+    /// window is kept, so this is what re-reads the login item status after
+    /// the user came back from System Settings.
+    func popoverOpened(settingsShowing: Bool) {
+        if settingsShowing { launchAtLogin.refresh() }
+    }
+
     func save() {
         guard canSave else { return }
         do {

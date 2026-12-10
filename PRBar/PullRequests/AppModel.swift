@@ -48,7 +48,8 @@ final class AppModel {
     let store: PullRequestStore
     let settings: SettingsViewModel
 
-    init(mode: LaunchMode) {
+    /// `liveLoginItem` is what a `.live` launch uses; tests pass a fake.
+    init(mode: LaunchMode, liveLoginItem: any LoginItemService = MainAppLoginItem()) {
         self.mode = mode
         let tokenStore: any TokenStore
         let makeClient: @Sendable (String) -> any PullRequestFetching
@@ -69,7 +70,7 @@ final class AppModel {
         self.tokenStore = tokenStore
         self.store = store
         // Only a live launch reaches SMAppService; every other mode is inert.
-        let loginItem: any LoginItemService = mode == .live ? MainAppLoginItem() : InertLoginItem()
+        let loginItem: any LoginItemService = mode == .live ? liveLoginItem : InertLoginItem()
         self.settings = SettingsViewModel(store: tokenStore, launchAtLogin: LaunchAtLoginModel(service: loginItem)) {
             Task { await store.tokenDidChange() }
         }
