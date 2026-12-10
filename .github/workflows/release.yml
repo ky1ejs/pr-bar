@@ -1,0 +1,216 @@
+name: Release
+
+# Publishes a GitHub release when the version in project.yml has none yet.
+# Runs only for pushes to main and manual dispatches, never for pull requests.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release run at a time per ref, and a run that is already publishing is
+# never cancelled. The group is keyed on the ref, so a dispatch from another
+# branch (whose job is skipped by the `if` below) lands in its own group and
+# can never cancel or replace a run on main. Only runs on main can publish,
+# and they all share the group `release-refs/heads/main`: a run queued behind
+# a publishing one waits, then sees the finished release and exits without
+# building. (GitHub keeps one pending run per group; a newer pending run on
+# main replaces an older one, which is fine: it checks out a newer main.)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    # Same runner and toolchain as ci.yml.
+    runs-on: macos-26
+    timeout-minutes: 45
+    # A manual dispatch from another branch must not tag that branch's commit.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_REPO: ${{ github.repository }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          lines=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml || true)
+          if [ "$(printf '%s\n' "$lines" | grep -c .)" != 1 ]; then
+            echo "::error::project.yml must contain exactly one MARKETING_VERSION line"
+            exit 1
+          fi
+          version=$(printf '%s' "$lines" | sed -E 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]#]*)"?[[:space:]]*(#.*)?$/\1/')
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::MARKETING_VERSION '${version}' is not a plain X.Y.Z"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version}"
+
+      - name: Check for an existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          tag="v${VERSION}"
+          asset="PRBar-${tag}.zip"
+
+          # All releases, drafts included. A leftover draft comes from an
+          # earlier run that died while uploading.
+          releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
+          state=$(jq -r --arg tag "$tag" --arg asset "$asset" '
+            [.[] | select(.tag_name == $tag and .draft == false)]
+            | if length == 0 then "none"
+              elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")) then "complete"
+              else "incomplete" end' <<<"$releases")
+          drafts=$(jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == true) | .id] | join(" ")' <<<"$releases")
+          tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
+          echo "release state: ${state}; draft ids: ${drafts:-none}; tag commit: ${tag_sha:-none}"
+
+          if [ "$state" = complete ]; then
+            echo "::notice::${tag} is already released with ${asset}. Nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
+            # An existing tag means "already released". Nothing here creates a
+            # tag without a complete release, so a person must have deleted
+            # the release and left the tag. Don't publish; tell them.
+            case "$state" in
+              none) found="has no release (it was probably deleted)" ;;
+              *) found="has a release without ${asset}" ;;
+            esac
+            echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          echo "drafts=${drafts}" >> "$GITHUB_OUTPUT"
+
+      - name: Select Xcode
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+
+      - name: Install xcodegen
+        if: steps.check.outputs.skip != 'true'
+        # Pinned release, verified by checksum. The zip holds bin/ and share/;
+        # the binary reads its setting presets from share/, so keep the layout.
+        env:
+          XCODEGEN_VERSION: 2.49.0
+          XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dist"
+          echo "$RUNNER_TEMP/xcodegen-dist/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate project
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Test
+        if: steps.check.outputs.skip != 'true'
+        # Debug, as in ci.yml: the tests use @testable import, which needs
+        # the testability that only the Debug configuration enables.
+        run: |
+          xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build test
+
+      - name: Build Release
+        if: steps.check.outputs.skip != 'true'
+        # A generic destination builds every architecture in ARCHS (arm64 and
+        # x86_64); 'platform=macOS' builds only the runner's own.
+        run: |
+          xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="-" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build
+
+      - name: Verify and zip
+        id: package
+        if: steps.check.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          apps=$(find build/DerivedData/Build/Products/Release -maxdepth 1 -name PRBar.app -type d)
+          if [ "$(printf '%s\n' "$apps" | grep -c .)" != 1 ]; then
+            echo "::error::expected exactly one PRBar.app in the Release products"
+            exit 1
+          fi
+          app="$apps"
+          check_app() {
+            codesign --verify --deep --strict "$1"
+            archs=$(lipo -archs "$1/Contents/MacOS/PRBar")
+            echo "archs: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;; *) echo "::error::PRBar is not built for arm64 (archs: ${archs})"; return 1 ;;
+            esac
+            case " ${archs} " in
+              *" x86_64 "*) ;; *) echo "::error::PRBar is not built for x86_64 (archs: ${archs})"; return 1 ;;
+            esac
+            short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist")
+            build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist")
+            echo "CFBundleShortVersionString=${short} CFBundleVersion=${build}"
+            [ "$short" = "$VERSION" ] || { echo "::error::CFBundleShortVersionString ${short} is not ${VERSION}"; return 1; }
+            [ "$build" = "$BUILD_NUMBER" ] || { echo "::error::CFBundleVersion ${build} is not ${BUILD_NUMBER}"; return 1; }
+          }
+          check_app "$app"
+
+          mkdir -p build/release
+          zip="build/release/PRBar-v${VERSION}.zip"
+          rm -f "$zip"
+          ditto -c -k --keepParent "$app" "$zip"
+
+          # Check what was zipped, not what was built.
+          unpacked=$(mktemp -d "$RUNNER_TEMP/unzipped.XXXXXX")
+          ditto -x -k "$zip" "$unpacked"
+          check_app "$unpacked/PRBar.app"
+          echo "zip=${zip}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          STATE: ${{ steps.check.outputs.state }}
+          DRAFTS: ${{ steps.check.outputs.drafts }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          tag="v${VERSION}"
+
+          # Only reached after build, tests, codesign and zip all passed.
+          for id in $DRAFTS; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::bad draft id"; exit 1; }
+            gh api -X DELETE "repos/${GH_REPO}/releases/${id}"
+          done
+
+          if [ "$STATE" = incomplete ]; then
+            # Published release that lacks the zip: finish it.
+            gh release upload "$tag" "$ZIP" --clobber
+          else
+            # gh uploads the zip to a draft and publishes it, creating the
+            # tag at COMMIT, only once the upload is done.
+            gh release create "$tag" "$ZIP" --target "$COMMIT" --title "$tag" --generate-notes
+          fi
+
+          gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "PRBar-${tag}.zip"
