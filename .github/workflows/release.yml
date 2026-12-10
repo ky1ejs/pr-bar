@@ -7,13 +7,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One release run at a time, and a run that is already publishing is never
-# cancelled. A run queued behind it waits, then sees the finished release
-# and exits without building. (GitHub keeps one pending run per group; a
-# newer pending run replaces an older one, which is fine: the newer commit
-# carries the newer version.)
+# One release run at a time per ref, and a run that is already publishing is
+# never cancelled. The group is keyed on the ref, so a dispatch from another
+# branch (whose job is skipped by the `if` below) lands in its own group and
+# can never cancel or replace a run on main. Only runs on main can publish,
+# and they all share the group `release-refs/heads/main`: a run queued behind
+# a publishing one waits, then sees the finished release and exits without
+# building. (GitHub keeps one pending run per group; a newer pending run on
+# main replaces an older one, which is fine: it checks out a newer main.)
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions: {}
@@ -80,8 +83,16 @@ jobs:
             exit 0
           fi
           if [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
-            echo "::error::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and its release has no ${asset}. Re-run the workflow run for ${tag_sha} to finish it."
-            exit 1
+            # An existing tag means "already released". Nothing here creates a
+            # tag without a complete release, so a person must have deleted
+            # the release and left the tag. Don't publish; tell them.
+            case "$state" in
+              none) found="has no release (it was probably deleted)" ;;
+              *) found="has a release without ${asset}" ;;
+            esac
+            echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "state=${state}" >> "$GITHUB_OUTPUT"
@@ -125,9 +136,11 @@ jobs:
 
       - name: Build Release
         if: steps.check.outputs.skip != 'true'
+        # A generic destination builds every architecture in ARCHS (arm64 and
+        # x86_64); 'platform=macOS' builds only the runner's own.
         run: |
           xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release \
-            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData \
             CODE_SIGN_IDENTITY="-" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
@@ -146,6 +159,14 @@ jobs:
           app="$apps"
           check_app() {
             codesign --verify --deep --strict "$1"
+            archs=$(lipo -archs "$1/Contents/MacOS/PRBar")
+            echo "archs: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;; *) echo "::error::PRBar is not built for arm64 (archs: ${archs})"; return 1 ;;
+            esac
+            case " ${archs} " in
+              *" x86_64 "*) ;; *) echo "::error::PRBar is not built for x86_64 (archs: ${archs})"; return 1 ;;
+            esac
             short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist")
             build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist")
             echo "CFBundleShortVersionString=${short} CFBundleVersion=${build}"

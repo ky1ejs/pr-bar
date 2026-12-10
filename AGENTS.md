@@ -25,7 +25,7 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 ## Releasing
 
-Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then builds, tests and ad hoc signs the app, tags `v<version>` on that commit and publishes a GitHub release with `PRBar-v<version>.zip`. The build number is the workflow run number. Never push a tag by hand. A push to `main` whose version is already released does nothing.
+Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then builds, tests and ad hoc signs the app, tags `v<version>` on that commit and publishes a GitHub release with `PRBar-v<version>.zip`. The build number is the workflow run number. Never push a tag by hand. A push to `main` whose version is already released does nothing. The app is a universal binary (arm64 and x86_64): the release build uses a generic macOS destination and the workflow fails unless `lipo -archs` shows both. If tag `v<version>` exists at another commit and the release has no zip, the run exits 0 with a warning annotation and publishes nothing: bump `MARKETING_VERSION`, or delete that tag and run the workflow again from `main`.
 
 ## Constraints
 
