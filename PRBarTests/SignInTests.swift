@@ -241,10 +241,12 @@ struct SignInTests {
         await harness.startAndWaitForCode()
         let firstRun = try #require(harness.signIn.running)
 
+        // Cancelling the first poll takes the waiting count to 0, so this
+        // returns once the new sign-in polls.
         harness.signIn.start()
-        await firstRun.value
-        #expect(harness.flow.cancelledPolls == 1)
         await harness.flow.waitUntilPolling(1)
+        try #require(harness.flow.cancelledPolls == 1)
+        await firstRun.value
 
         // The cancelled sign-in left no error behind: the new code shows.
         #expect(harness.signIn.phase == .waiting(
@@ -388,6 +390,7 @@ struct SignInTests {
 // MARK: - Wiring
 
 @MainActor
+@Suite(.timeLimit(.minutes(1)))
 struct SignInWiringTests {
     let testDefaults = TestDefaults("sign-in-wiring")
 
@@ -405,7 +408,7 @@ struct SignInWiringTests {
         #expect(flow.requestCount == 0)
     }
 
-    @Test func nonLiveModesNeverStartARealDeviceFlow() async {
+    @Test func nonLiveModesNeverStartARealDeviceFlow() async throws {
         var modes: [LaunchMode] = [.testHost]
         #if DEBUG
         modes.append(.debugFakeData(reviewCount: 1))
@@ -418,7 +421,8 @@ struct SignInWiringTests {
                 defaults: testDefaults, deviceFlow: flow, urlOpener: opener, pasteboard: pasteboard
             ))
             let signIn = model.settings.signIn
-            #expect(signIn.flow is InertDeviceFlow)
+            // Required: a sign-in started with the live fake would wait forever.
+            try #require(signIn.flow is InertDeviceFlow)
             #expect(signIn.urlOpener is InertURLOpener)
             #expect(signIn.pasteboard is InertPasteboard)
 
