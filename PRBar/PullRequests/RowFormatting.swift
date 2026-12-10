@@ -73,7 +73,7 @@ struct PullRequestRowModel: Equatable, Identifiable {
 
 /// The plain messages the popover shows.
 enum PopoverMessages {
-    static let noToken = "Add a GitHub personal access token in Settings to see your pull requests."
+    static let noToken = "Sign in with GitHub in Settings to see your pull requests."
     static let tokenUnreadable = "Couldn't read the GitHub token from the Keychain."
 
     static func empty(_ section: PullRequestSection) -> String {

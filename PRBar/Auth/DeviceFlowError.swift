@@ -34,6 +34,9 @@ enum DeviceFlowError: Error, Equatable, Sendable {
     case transport(String)
     /// The response wasn't the JSON GitHub documents.
     case decoding(String)
+    /// The device code response named a verification page that isn't an
+    /// `https` page on github.com, so the app won't open it.
+    case untrustedVerificationURL
     /// The task running the flow was cancelled.
     case cancelled
 }
@@ -61,6 +64,8 @@ extension DeviceFlowError: LocalizedError {
             "Could not reach GitHub: \(detail)"
         case .decoding(let detail):
             "Could not read GitHub's response: \(detail)"
+        case .untrustedVerificationURL:
+            "GitHub's response pointed somewhere other than github.com, so PR Bar stopped the sign-in. Start again."
         case .cancelled:
             "Sign-in was cancelled."
         }

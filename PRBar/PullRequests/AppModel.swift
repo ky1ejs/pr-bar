@@ -48,6 +48,11 @@ struct LiveServices {
     let loginItem: any LoginItemService
     let notificationCenter: any UserNotificationCenter
     let defaults: UserDefaults
+    /// "Sign in with GitHub": GitHub's device flow, the browser that opens
+    /// the verification page, and the clipboard the code is copied to.
+    let deviceFlow: any DeviceFlowing
+    let urlOpener: any URLOpener
+    let pasteboard: any PasteboardWriter
 }
 
 /// The objects the app's scene shares, built once at launch.
@@ -83,19 +88,27 @@ final class AppModel {
         }
         // Only a live launch reaches UNUserNotificationCenter or the app's
         // own defaults; every other mode is inert.
+        let defaults = mode == .live ? live.defaults : UserDefaults(suiteName: Self.nonLiveDefaultsSuite)!
         let notifications = mode == .live
-            ? NotificationsModel(center: live.notificationCenter, defaults: live.defaults)
-            : NotificationsModel(center: InertNotificationCenter(), defaults: UserDefaults(suiteName: Self.nonLiveDefaultsSuite)!)
+            ? NotificationsModel(center: live.notificationCenter, defaults: defaults)
+            : NotificationsModel(center: InertNotificationCenter(), defaults: defaults)
         let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
         self.tokenStore = tokenStore
         self.store = store
         self.notifications = notifications
         // Only a live launch reaches SMAppService; every other mode is inert.
         let loginItem: any LoginItemService = mode == .live ? live.loginItem : InertLoginItem()
+        // Only a live launch reaches GitHub's device flow, the browser or the
+        // clipboard; every other mode is inert.
+        let signIn = mode == .live
+            ? SignInModel(flow: live.deviceFlow, urlOpener: live.urlOpener, pasteboard: live.pasteboard)
+            : SignInModel(flow: InertDeviceFlow(), urlOpener: InertURLOpener(), pasteboard: InertPasteboard())
         self.settings = SettingsViewModel(
             store: tokenStore,
             launchAtLogin: LaunchAtLoginModel(service: loginItem),
-            notifications: notifications
+            notifications: notifications,
+            signIn: signIn,
+            defaults: defaults
         ) {
             Task { await store.tokenDidChange() }
         }

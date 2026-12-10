@@ -1,6 +1,28 @@
 import Foundation
 import Observation
 
+/// How the stored token was added. Kept in the injected `UserDefaults`,
+/// which never hold the token itself.
+enum TokenSource: String, Equatable {
+    /// "Sign in with GitHub", which granted the `repo` scope.
+    case signIn
+    /// "Sign in with GitHub", where GitHub granted less than `repo`, so
+    /// private repositories may be missing.
+    case signInWithoutRepo
+    /// A pasted personal access token.
+    case pasted
+
+    static let defaultsKey = "tokenSource"
+
+    /// The source of a stored token. A token with no source recorded was
+    /// pasted: before sign-in existed, pasting was the only way to add one.
+    static func read(from defaults: UserDefaults) -> TokenSource {
+        defaults.string(forKey: defaultsKey).flatMap(TokenSource.init(rawValue:)) ?? .pasted
+    }
+
+    var isSignIn: Bool { self != .pasted }
+}
+
 /// State and actions behind the settings view. Never shows the stored token.
 @MainActor
 @Observable
@@ -23,8 +45,14 @@ final class SettingsViewModel {
     let launchAtLogin: LaunchAtLoginModel
     /// The "Notifications" toggle's state.
     let notifications: NotificationsModel
+    /// "Sign in with GitHub". Owned here, so a pending sign-in outlives the
+    /// settings view.
+    let signIn: SignInModel
+    /// How the stored token was added; nil when none is known to be stored.
+    private(set) var tokenSource: TokenSource?
 
     @ObservationIgnored private let store: any TokenStore
+    @ObservationIgnored private let defaults: UserDefaults
     /// Called after a token is saved or removed.
     @ObservationIgnored private let onTokenChange: () -> Void
 
@@ -32,15 +60,23 @@ final class SettingsViewModel {
         store: any TokenStore,
         launchAtLogin: LaunchAtLoginModel = LaunchAtLoginModel(),
         notifications: NotificationsModel? = nil,
+        signIn: SignInModel = SignInModel(),
+        defaults: UserDefaults? = nil,
         onTokenChange: @escaping () -> Void = {}
     ) {
+        let defaults = defaults ?? UserDefaults(suiteName: AppModel.nonLiveDefaultsSuite)!
         self.store = store
+        self.defaults = defaults
         self.launchAtLogin = launchAtLogin
         self.notifications = notifications ?? NotificationsModel(
             center: InertNotificationCenter(),
-            defaults: UserDefaults(suiteName: AppModel.nonLiveDefaultsSuite)!
+            defaults: defaults
         )
+        self.signIn = signIn
         self.onTokenChange = onTokenChange
+        signIn.onGrant = { [weak self] grant in
+            try self?.saveGrant(grant)
+        }
     }
 
     /// Whether a token is known to be stored.
@@ -71,9 +107,11 @@ final class SettingsViewModel {
         switch read {
         case .success(let token):
             status = token != nil ? .stored : .notStored
+            tokenSource = token != nil ? TokenSource.read(from: defaults) : nil
             errorMessage = nil
         case .failure:
             status = .unknown
+            tokenSource = nil
             errorMessage = "Couldn't read the Keychain."
         }
         return read
@@ -89,27 +127,50 @@ final class SettingsViewModel {
         }
     }
 
+    /// Saves the pasted token. Cancels a pending sign-in, whose token would
+    /// otherwise replace this one.
     func save() {
         guard canSave else { return }
         do {
             try store.save(trimmedInput)
+            signIn.cancel()
             input = ""
-            status = .stored
-            errorMessage = nil
-            onTokenChange()
+            tokenStored(from: .pasted)
         } catch {
             errorMessage = "Couldn't save the token to the Keychain."
         }
     }
 
+    /// Removes the stored token and forgets how it was added: "Sign out" or
+    /// "Remove". Cancels a pending sign-in too.
     func remove() {
         do {
             try store.delete()
+            signIn.cancel()
+            defaults.removeObject(forKey: TokenSource.defaultsKey)
             status = .notStored
+            tokenSource = nil
             errorMessage = nil
             onTokenChange()
         } catch {
             errorMessage = "Couldn't remove the token from the Keychain."
         }
+    }
+
+    /// Saves a token from "Sign in with GitHub" the way a pasted one is
+    /// saved. Throws when the Keychain refuses it.
+    private func saveGrant(_ grant: AccessGrant) throws {
+        try store.save(grant.accessToken)
+        tokenStored(from: grant.grantsRequestedScope ? .signIn : .signInWithoutRepo)
+    }
+
+    /// Records a newly stored token and reports the change, which makes the
+    /// pull request store reload.
+    private func tokenStored(from source: TokenSource) {
+        defaults.set(source.rawValue, forKey: TokenSource.defaultsKey)
+        status = .stored
+        tokenSource = source
+        errorMessage = nil
+        onTokenChange()
     }
 }
