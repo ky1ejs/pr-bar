@@ -20,22 +20,29 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 - `PRBar/`: app sources. `PRBarApp.swift` is the entry point: a `MenuBarExtra` with `.menuBarExtraStyle(.window)`.
 - `PRBarTests/`: unit tests, written with Swift Testing.
 - `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`.
-- `.github/workflows/release.yml`: on every push to `main`, signs, notarizes, tags and publishes a release when the version has none (see Releasing).
+- `.github/workflows/release.yml`: on every push to `main` that changes app code, works out the next version, then signs, notarizes, tags and publishes a release (see Releasing).
 - `.loop/settings.md`: settings for the agent loop that works on this repo.
 
 ## Releasing
 
-Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then runs two jobs:
+Merge. Every push to `main` that changes app code since the latest release publishes one, with the patch number raised automatically:
 
-- `decide` (no environment, no secrets, read-only token) reads the version and checks for a release. A push to `main` whose version is already released does nothing. If tag `v<version>` exists at another commit and the release has no zip, it exits 0 with a warning annotation and publishes nothing: bump `MARKETING_VERSION`, or delete that tag and run the workflow again from `main`.
-- `release` starts only when `decide` says to publish. It is the only job that uses the `release` environment and its secrets. It builds and tests, imports the certificate into a temporary keychain, builds the universal Release app signed with Developer ID, notarizes it with `notarytool`, staples the ticket, checks the app and the unzipped zip (`codesign`, `stapler validate`, `spctl` reporting Notarized Developer ID, the team, both architectures, version and build number), then tags `v<version>` on that commit and publishes `PRBar-v<version>.zip`. The publish step does not trust `decide`: it lists the releases and looks up the tag again, and exits 0 without uploading if the release is already complete or the tag sits at another commit. `decide` and the publish step carry the same `check_release` function, so keep the two copies identical. A last step deletes the keychain and the decoded certificate even when an earlier step fails.
+- App code means a path under `PRBar/`, or `project.yml`, in `git diff --name-only <latest tag>..HEAD`. A push that changes only `PRBarTests/`, `.github/` or docs publishes nothing. With no release tag at all, it publishes.
+- The version: base is `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`), latest is the highest `vX.Y.Z` tag, compared number by number (0.1.10 is above 0.1.9; other tag names are ignored). If base is above latest, the release is base; otherwise it is latest with the patch plus one. Edit `MARKETING_VERSION` only for a minor or major bump, and set it above the latest tag: a value at or below it has no effect. `project.yml` is not updated by releases, so it keeps the last hand-set version; local builds carry that.
+
+`release.yml` runs two jobs:
+
+- `decide` (no environment, no secrets, read-only token) checks out full history and tags and works out the version. A commit that already has a `vX.Y.Z` tag (a re-run) gets that tag's version. A commit older than the latest tag (a re-run after a later commit was released) publishes nothing, since the later release contains it. Then it checks for a release of that version. If it is already complete, nothing happens. If tag `v<version>` exists at another commit without a complete release, it exits 0 with a warning annotation and publishes nothing; a person must delete that tag, or raise `MARKETING_VERSION` above it, then run the workflow again from `main`.
+- `release` starts only when `decide` says to publish. It is the only job that uses the `release` environment and its secrets. It builds and tests, imports the certificate into a temporary keychain, builds the universal Release app signed with Developer ID with `MARKETING_VERSION=<version>`, notarizes it with `notarytool`, staples the ticket, checks the app and the unzipped zip (`codesign`, `stapler validate`, `spctl` reporting Notarized Developer ID, the team, both architectures, version and build number), then tags `v<version>` on that commit and publishes `PRBar-v<version>.zip`. The publish step does not trust `decide`: it lists the releases and looks up the tag again, and exits 0 without uploading if the release is already complete, the tag sits at another commit, or a higher `vX.Y.Z` tag has appeared since. `decide` and the publish step carry the same `check_release` function, so keep the two copies identical. A last step deletes the keychain and the decoded certificate even when an earlier step fails.
+
+Runs on `main` queue one at a time and a publishing run is never cancelled. A newer pending run replaces an older pending one; its commit contains the older change, so that change ships in the newer run's release.
 
 ### Recovering from a failed release run
 
 - Nothing is published until the last step, so a run that failed before "Publish release" (build, tests, signing, notarization, stapling, verification) left no tag and no release.
 - If the cause is outside the code (a secret, Apple's notary service, the runner), re-run that same workflow run. "Re-run failed jobs" and "Re-run all jobs" are both safe: the publish step works out the release state itself, so a release that is already complete is left alone and the run ends green.
-- If the cause is in the code, fix it and merge. The push to `main` starts a new run for the same version.
-- If the publish step itself failed part-way: a leftover draft is deleted by any later run. A published release without its zip is finished only by re-running the same workflow run, because its tag is at that run's commit. A new push has a different commit, so it warns "not published" and skips; then bump `MARKETING_VERSION` and merge, or have a person delete the release and its tag and run the workflow again from `main`. Never push or move a tag by hand.
+- If the cause is in the code, fix it and merge. The push to `main` starts a new run, which works out the same version, since nothing was tagged.
+- If the publish step itself failed part-way: a leftover draft is deleted by any later run. A published release without its zip is finished only by re-running the same workflow run, because its tag is at that run's commit. Its tag still counts as the latest, so the next push with an app change publishes the patch after it, and that version stays without a zip unless a person finishes it this way or deletes the release and its tag. Never push or move a tag by hand.
 
 The build number is the workflow run number. Never push a tag by hand. The app is a universal binary (arm64 and x86_64): the release build uses a generic macOS destination and the workflow fails unless `lipo -archs` shows both.
 

@@ -1,14 +1,17 @@
 name: Release
 
-# Publishes a Developer ID signed, notarized GitHub release when the version
-# in project.yml has none yet. Runs only for pushes to main and manual
-# dispatches, never for pull requests.
+# Publishes a Developer ID signed, notarized GitHub release for every push to
+# main that changes app code (PRBar/ or project.yml) since the latest release
+# tag, with the version worked out here: MARKETING_VERSION in project.yml if it
+# is above the latest vX.Y.Z tag, otherwise that tag with the patch number plus
+# one. Runs only for pushes to main and manual dispatches, never for pull
+# requests.
 #
-# Two jobs. `decide` reads the version and decides whether to publish; it has
-# no environment and no secrets. `release` signs, notarizes, staples and
-# publishes; it is the only job that declares the `release` environment and
-# the only one that references secrets. It starts only when `decide` says
-# there is something to publish.
+# Two jobs. `decide` works out whether there is an app change and which
+# version to publish; it has no environment and no secrets. `release` signs,
+# notarizes, staples and publishes; it is the only job that declares the
+# `release` environment and the only one that references secrets. It starts
+# only when `decide` says there is something to publish.
 on:
   push:
     branches: [main]
@@ -19,10 +22,12 @@ on:
 # the ref, so a dispatch from another branch (whose jobs are skipped by the
 # `if`s below) lands in its own group and can never cancel or replace a run on
 # main. Only runs on main can publish, and they all share the group
-# `release-refs/heads/main`: a run queued behind a publishing one waits, then
-# sees the finished release and exits without building. (GitHub keeps one
-# pending run per group; a newer pending run on main replaces an older one,
-# which is fine: it checks out a newer main.)
+# `release-refs/heads/main`: a run queued behind a publishing one waits, and
+# its `decide` checks out only then, so it sees the new tag and works out the
+# next version from it (or nothing, if its commit has no app change since).
+# (GitHub keeps one pending run per group; a newer pending run on main
+# replaces an older one, which is fine: its commit is a later main, which
+# contains the replaced run's change.)
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -49,26 +54,117 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       skip: ${{ steps.check.outputs.skip }}
     steps:
+      # Full history and every tag: the version step diffs against the latest
+      # release tag and checks that tag is in this commit's history.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Read version
+      - name: Work out the version
         id: version
+        # Sets publish=true and version, or publish=false (and then the next
+        # step and the `release` job are skipped).
         run: |
+          ver_re='^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
+          # version_gt A B: true when X.Y.Z A is above B, number by number.
+          version_gt() {
+            local a1 a2 a3 b1 b2 b3
+            IFS=. read -r a1 a2 a3 <<<"$1"
+            IFS=. read -r b1 b2 b3 <<<"$2"
+            if [ "$a1" -ne "$b1" ]; then [ "$a1" -gt "$b1" ]; return; fi
+            if [ "$a2" -ne "$b2" ]; then [ "$a2" -gt "$b2" ]; return; fi
+            [ "$a3" -gt "$b3" ]
+          }
+          # highest_tag: the highest of the tag names on stdin that are exactly
+          # vX.Y.Z, without the v. Other names are ignored.
+          highest_tag() {
+            local t n best=""
+            while IFS= read -r t; do
+              n=${t#v}
+              [ "v${n}" = "$t" ] && [[ "$n" =~ $ver_re ]] || continue
+              if [ -z "$best" ] || version_gt "$n" "$best"; then best=$n; fi
+            done
+            printf '%s' "$best"
+          }
+          publish() {
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=$1" >> "$GITHUB_OUTPUT"
+            echo "Version: $1"
+          }
+          nothing() {
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$1 Nothing to publish."
+          }
+
           lines=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml || true)
           if [ "$(printf '%s\n' "$lines" | grep -c .)" != 1 ]; then
             echo "::error::project.yml must contain exactly one MARKETING_VERSION line"
             exit 1
           fi
-          version=$(printf '%s' "$lines" | sed -E 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]#]*)"?[[:space:]]*(#.*)?$/\1/')
-          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::MARKETING_VERSION '${version}' is not a plain X.Y.Z"
+          base=$(printf '%s' "$lines" | sed -E 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]#]*)"?[[:space:]]*(#.*)?$/\1/')
+          if ! [[ "$base" =~ $ver_re ]]; then
+            echo "::error::MARKETING_VERSION '${base}' is not a plain X.Y.Z"
             exit 1
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "Version: ${version}"
+          echo "MARKETING_VERSION: ${base}"
+
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+            echo "::error::the checkout is shallow; this step needs full history and tags (fetch-depth: 0)"
+            exit 1
+          fi
+          tags=$(git tag -l)
+          latest=$(highest_tag <<<"$tags")
+          echo "Latest release tag: ${latest:+v}${latest:-none}"
+          if [ -z "$latest" ]; then
+            publish "$base"
+            exit 0
+          fi
+
+          # A commit that already carries a release tag (a re-run): that tag's
+          # version, so the next step skips a complete release or finishes an
+          # incomplete one, as it always has.
+          head_tags=$(git tag --points-at HEAD)
+          at_head=$(highest_tag <<<"$head_tags")
+          if [ -n "$at_head" ]; then
+            echo "This commit is tagged v${at_head}."
+            publish "$at_head"
+            exit 0
+          fi
+
+          # An older commit (a re-run after a later commit was released): the
+          # later release already contains this commit's change.
+          rc=0
+          git merge-base --is-ancestor "v${latest}" HEAD || rc=$?
+          case "$rc" in
+            0) ;;
+            1) nothing "This commit is older than v${latest}, which already contains it."; exit 0 ;;
+            *) echo "::error::git merge-base failed (exit ${rc})"; exit 1 ;;
+          esac
+
+          # App code: anything under PRBar/, or project.yml. --no-renames lists
+          # both sides of a move. A name git quotes starts with a double quote.
+          paths=$(git -c core.quotePath=false diff --no-renames --name-only "v${latest}" HEAD)
+          changed=0
+          while IFS= read -r path; do
+            case "$path" in
+              PRBar/*|\"PRBar/*|project.yml) echo "App change: ${path}"; changed=1 ;;
+            esac
+          done <<<"$paths"
+          if [ "$changed" = 0 ]; then
+            nothing "No change under PRBar/ or to project.yml since v${latest}."
+            exit 0
+          fi
+
+          if version_gt "$base" "$latest"; then
+            publish "$base"
+          else
+            IFS=. read -r major minor patch <<<"$latest"
+            publish "${major}.${minor}.$((patch + 1))"
+          fi
 
       - name: Check for an existing release
         id: check
+        if: steps.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -257,6 +353,7 @@ jobs:
           xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
 
@@ -448,6 +545,31 @@ jobs:
           check_release
           if [ "$action" = skip ]; then
             exit 0
+          fi
+
+          # A re-run of failed jobs keeps decide's version. If a higher vX.Y.Z
+          # tag was published since, by a later commit that contains this one,
+          # don't publish this older commit as a new release.
+          if [ -z "$tag_sha" ]; then
+            ver_re='^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
+            version_gt() {
+              local a1 a2 a3 b1 b2 b3
+              IFS=. read -r a1 a2 a3 <<<"$1"
+              IFS=. read -r b1 b2 b3 <<<"$2"
+              if [ "$a1" -ne "$b1" ]; then [ "$a1" -gt "$b1" ]; return; fi
+              if [ "$a2" -ne "$b2" ]; then [ "$a2" -gt "$b2" ]; return; fi
+              [ "$a3" -gt "$b3" ]
+            }
+            remote_tags=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+            while IFS= read -r line; do
+              t=${line##*refs/tags/}
+              n=${t#v}
+              [ "v${n}" = "$t" ] && [[ "$n" =~ $ver_re ]] || continue
+              if version_gt "$n" "$VERSION"; then
+                echo "::notice::v${n} was published after this run worked out ${tag}. Nothing to do."
+                exit 0
+              fi
+            done <<<"$remote_tags"
           fi
 
           # A leftover draft comes from an earlier run that died while
