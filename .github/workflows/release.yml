@@ -75,7 +75,7 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           # check_release: the one copy of the release rules. `decide` and the publish
-          # step each carry this block byte for byte (a test compares them). It reads a
+          # step each carry this block byte for byte (nothing checks this, so change both together). It reads a
           # fresh release listing and tag lookup and sets releases, state, tag_sha and
           # action: skip (nothing to publish) or go.
           check_release() {
@@ -412,7 +412,7 @@ jobs:
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
           # check_release: the one copy of the release rules. `decide` and the publish
-          # step each carry this block byte for byte (a test compares them). It reads a
+          # step each carry this block byte for byte (nothing checks this, so change both together). It reads a
           # fresh release listing and tag lookup and sets releases, state, tag_sha and
           # action: skip (nothing to publish) or go.
           check_release() {

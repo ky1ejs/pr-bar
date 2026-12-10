@@ -32,10 +32,10 @@ Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.ym
 
 ### Recovering from a failed release run
 
-- Re-run failed jobs is safe: `release` starts again from `decide`'s old outputs, but the publish step works out the state itself, so a release that finished in the meantime is left alone and the run ends green.
-- Failed before the publish step (build, signing, notarization): fix the cause and re-run the failed jobs, or push a new commit to `main`. Nothing was published.
-- Failed during the publish step: a leftover draft is deleted by the next run. A published release without its zip is finished by the next run (`gh release upload --clobber`), when its tag is at the same commit.
-- Warning "not published" (tag `v<version>` exists at another commit): bump `MARKETING_VERSION` and merge, or have a person delete the tag and run the workflow again from `main`. Never push or move a tag by hand.
+- Nothing is published until the last step, so a run that failed before "Publish release" (build, tests, signing, notarization, stapling, verification) left no tag and no release.
+- If the cause is outside the code (a secret, Apple's notary service, the runner), re-run that same workflow run. "Re-run failed jobs" and "Re-run all jobs" are both safe: the publish step works out the release state itself, so a release that is already complete is left alone and the run ends green.
+- If the cause is in the code, fix it and merge. The push to `main` starts a new run for the same version.
+- If the publish step itself failed part-way: a leftover draft is deleted by any later run. A published release without its zip is finished only by re-running the same workflow run, because its tag is at that run's commit. A new push has a different commit, so it warns "not published" and skips; then bump `MARKETING_VERSION` and merge, or have a person delete the release and its tag and run the workflow again from `main`. Never push or move a tag by hand.
 
 The build number is the workflow run number. Never push a tag by hand. The app is a universal binary (arm64 and x86_64): the release build uses a generic macOS destination and the workflow fails unless `lipo -archs` shows both.
 
