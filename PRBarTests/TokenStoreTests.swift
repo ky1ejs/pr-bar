@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import PRBar
 
@@ -12,6 +13,19 @@ struct KeychainTokenStoreTests {
 
     @Test func usesAppServiceByDefault() {
         #expect(KeychainTokenStore().service == "dev.kylejs.prbar")
+    }
+
+    @Test func addQueryHasExpectedAttributes() {
+        let store = makeStore()
+        let query = store.addQuery(for: Data("t".utf8))
+        #expect(query[kSecClass as String] as? String == kSecClassGenericPassword as String)
+        #expect(query[kSecAttrService as String] as? String == store.service)
+        #expect(query[kSecAttrAccount as String] as? String == "github-token")
+        #expect(query[kSecAttrSynchronizable as String] as? Bool == false)
+        #expect(query[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlock as String)
+        #expect(query[kSecValueData as String] as? Data == Data("t".utf8))
+        // Not the data protection keychain: this app can't use it.
+        #expect(query[kSecUseDataProtectionKeychain as String] == nil)
     }
 
     @Test func readsNilWhenEmpty() throws {
@@ -69,6 +83,25 @@ struct InMemoryTokenStoreTests {
     }
 }
 
+/// A store whose reads can be made to fail. Not thread-safe; tests use it on one actor.
+final class FlakyStore: TokenStore, @unchecked Sendable {
+    var token: String?
+    var failReads = false
+    private(set) var readCount = 0
+
+    init(token: String? = nil) { self.token = token }
+
+    func save(_ token: String) throws { self.token = token }
+
+    func read() throws -> String? {
+        readCount += 1
+        if failReads { throw KeychainTokenStore.KeychainError(status: errSecAuthFailed) }
+        return token
+    }
+
+    func delete() throws { token = nil }
+}
+
 @MainActor
 struct SettingsViewModelTests {
     @Test func emptyAndWhitespaceCannotBeSaved() throws {
@@ -96,7 +129,52 @@ struct SettingsViewModelTests {
 
     @Test func reportsExistingToken() {
         let model = SettingsViewModel(store: InMemoryTokenStore(token: "x"))
+        model.refresh()
         #expect(model.hasToken)
+    }
+
+    @Test func initDoesNotReadTheStore() {
+        let store = FlakyStore(token: "x")
+        let model = SettingsViewModel(store: store)
+        #expect(store.readCount == 0)
+        #expect(model.status == .unknown)
+    }
+
+    @Test func refreshClearsErrorAfterSuccessfulRead() {
+        let store = FlakyStore(token: "x")
+        store.failReads = true
+        let model = SettingsViewModel(store: store)
+        model.refresh()
+        #expect(model.errorMessage != nil)
+        store.failReads = false
+        model.refresh()
+        #expect(model.errorMessage == nil)
+        #expect(model.hasToken)
+    }
+
+    @Test func failedReadIsNotPresentedAsNoToken() {
+        let store = FlakyStore(token: "x")
+        store.failReads = true
+        let model = SettingsViewModel(store: store)
+        model.refresh()
+        #expect(model.status == .unknown)
+        #expect(!model.hasToken)
+        #expect(model.canRemove)
+        model.remove()
+        #expect(store.token == nil)
+        #expect(model.status == .notStored)
+        #expect(!model.canRemove)
+    }
+
+    @Test func failedReadKeepsEarlierStatus() {
+        let store = FlakyStore(token: "x")
+        let model = SettingsViewModel(store: store)
+        model.refresh()
+        #expect(model.status == .stored)
+        store.failReads = true
+        model.refresh()
+        #expect(model.status == .unknown)
+        #expect(model.canRemove)
     }
 
     @Test func removeDeletesToken() throws {

@@ -6,8 +6,15 @@ import Observation
 final class SettingsViewModel {
     /// What the user has typed in the token field.
     var input = ""
-    /// Whether a token is stored.
-    private(set) var hasToken = false
+    /// What is known about the stored token.
+    enum TokenStatus: Equatable {
+        /// Not read yet, or the last read failed.
+        case unknown
+        case stored
+        case notStored
+    }
+
+    private(set) var status: TokenStatus = .unknown
     /// A message for the user when the last action failed.
     private(set) var errorMessage: String?
 
@@ -15,8 +22,14 @@ final class SettingsViewModel {
 
     init(store: any TokenStore) {
         self.store = store
-        refresh()
     }
+
+    /// Whether a token is known to be stored.
+    var hasToken: Bool { status == .stored }
+
+    /// False only when no token is stored. Stays true when the status is
+    /// unknown, so the user can still remove a token the app couldn't read.
+    var canRemove: Bool { status != .notStored }
 
     /// The input without surrounding whitespace.
     var trimmedInput: String {
@@ -28,11 +41,14 @@ final class SettingsViewModel {
         !trimmedInput.isEmpty
     }
 
+    /// Reads the store. Nothing reads it before the first call, so creating
+    /// the model never touches the Keychain.
     func refresh() {
         do {
-            hasToken = try store.read() != nil
+            status = try store.read() != nil ? .stored : .notStored
+            errorMessage = nil
         } catch {
-            hasToken = false
+            status = .unknown
             errorMessage = "Couldn't read the Keychain."
         }
     }
@@ -42,7 +58,7 @@ final class SettingsViewModel {
         do {
             try store.save(trimmedInput)
             input = ""
-            hasToken = true
+            status = .stored
             errorMessage = nil
         } catch {
             errorMessage = "Couldn't save the token to the Keychain."
@@ -52,7 +68,7 @@ final class SettingsViewModel {
     func remove() {
         do {
             try store.delete()
-            hasToken = false
+            status = .notStored
             errorMessage = nil
         } catch {
             errorMessage = "Couldn't remove the token from the Keychain."

@@ -19,11 +19,17 @@ struct SettingsView: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { model.save() }
 
-            Label(
-                model.hasToken ? "A token is stored" : "No token stored",
-                systemImage: model.hasToken ? "checkmark.circle.fill" : "xmark.circle"
-            )
-            .foregroundStyle(model.hasToken ? .green : .secondary)
+            switch model.status {
+            case .stored:
+                Label("A token is stored", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case .notStored:
+                Label("No token stored", systemImage: "xmark.circle")
+                    .foregroundStyle(.secondary)
+            case .unknown:
+                Label("Token status unknown", systemImage: "questionmark.circle")
+                    .foregroundStyle(.secondary)
+            }
 
             if let message = model.errorMessage {
                 Text(message)
@@ -34,7 +40,7 @@ struct SettingsView: View {
                 Button("Save") { model.save() }
                     .disabled(!model.canSave)
                 Button("Remove", role: .destructive) { model.remove() }
-                    .disabled(!model.hasToken)
+                    .disabled(!model.canRemove)
             }
         }
     }

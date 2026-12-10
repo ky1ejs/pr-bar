@@ -32,13 +32,28 @@ struct KeychainTokenStore: TokenStore {
         ]
     }
 
-    func save(_ token: String) throws {
-        let data = Data(token.utf8)
+    /// The query `save` passes to `SecItemAdd`.
+    ///
+    /// What this does for PR Bar, which is ad hoc signed with no team and no
+    /// `keychain-access-groups` entitlement: there is no
+    /// `kSecUseDataProtectionKeychain`, so the item goes in the login keychain
+    /// (the legacy, file-based keychain). That keychain does not apply
+    /// `kSecAttrAccessible`: the item is readable whenever the login keychain
+    /// is unlocked, whatever class is set here. The attribute is kept so the
+    /// intent is recorded and takes effect if the app ever moves to the data
+    /// protection keychain, which needs a team ID and an entitlement and so
+    /// fails here with `errSecMissingEntitlement`. `kSecAttrSynchronizable`
+    /// is false, and the login keychain never syncs to iCloud anyway.
+    func addQuery(for data: Data) -> [String: Any] {
         var add = identity
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return add
+    }
 
-        var status = SecItemAdd(add as CFDictionary, nil)
+    func save(_ token: String) throws {
+        let data = Data(token.utf8)
+        var status = SecItemAdd(addQuery(for: data) as CFDictionary, nil)
         if status == errSecDuplicateItem {
             // Replace the existing token.
             let update: [String: Any] = [

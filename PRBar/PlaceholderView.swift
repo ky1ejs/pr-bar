@@ -2,12 +2,9 @@ import SwiftUI
 
 /// Shown in the menu bar window until pull requests are loaded.
 struct PlaceholderView: View {
-    @State private var settings: SettingsViewModel
+    /// Owned by the caller, so it is created once and not on every init of this view.
+    let settings: SettingsViewModel
     @State private var showingSettings = false
-
-    init(store: any TokenStore = KeychainTokenStore()) {
-        _settings = State(initialValue: SettingsViewModel(store: store))
-    }
 
     var body: some View {
         Group {
@@ -49,5 +46,5 @@ struct PlaceholderView: View {
 }
 
 #Preview {
-    PlaceholderView(store: InMemoryTokenStore())
+    PlaceholderView(settings: SettingsViewModel(store: InMemoryTokenStore()))
 }
