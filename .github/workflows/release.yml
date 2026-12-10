@@ -10,13 +10,15 @@ name: Release
 # Two jobs. `decide` works out whether there is an app change and which
 # version to publish; it has no environment and no secrets. `release` signs,
 # notarizes, staples, signs the zip with Sparkle's update key, writes the
-# appcast and publishes both as the release's assets; it is the only job that
-# declares the `release` environment and the only one that references
-# secrets. It starts only when `decide` says there is something to publish.
+# appcast, builds, signs, notarizes and staples the disk image, and publishes
+# all three as the release's assets; it is the only job that declares the
+# `release` environment and the only one that references secrets. It starts
+# only when `decide` says there is something to publish.
 #
 # The app's Sparkle reads https://github.com/<repo>/releases/latest/download/appcast.xml,
-# so the latest release's appcast is the feed. A release is complete only
-# with both PRBar-v<version>.zip and appcast.xml.
+# so the latest release's appcast is the feed, and it names the zip. The disk
+# image is the download for people. A release is complete only with all of
+# PRBar-v<version>.zip, appcast.xml and PRBar-v<version>.dmg.
 on:
   push:
     branches: [main]
@@ -194,23 +196,26 @@ jobs:
           # step each carry this block byte for byte (nothing checks this, so change both together). It reads a
           # fresh release listing and tag lookup and sets releases, state, tag_sha and
           # action: skip (nothing to publish) or go. A release is complete only with
-          # both assets uploaded: the zip and the appcast that signs it.
+          # all three assets uploaded: the zip, the appcast that signs it and the
+          # disk image.
           check_release() {
             tag="v${VERSION}"
             asset="PRBar-${tag}.zip"
             appcast_asset="appcast.xml"
+            dmg_asset="PRBar-${tag}.dmg"
             releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
-            state=$(jq -r --arg tag "$tag" --arg asset "$asset" --arg appcast "$appcast_asset" '
+            state=$(jq -r --arg tag "$tag" --arg asset "$asset" --arg appcast "$appcast_asset" --arg dmg "$dmg_asset" '
               [.[] | select(.tag_name == $tag and .draft == false)]
               | if length == 0 then "none"
                 elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")
-                  and any(.assets[]; .name == $appcast and .state == "uploaded")) then "complete"
+                  and any(.assets[]; .name == $appcast and .state == "uploaded")
+                  and any(.assets[]; .name == $dmg and .state == "uploaded")) then "complete"
                 else "incomplete" end' <<<"$releases")
             tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
             echo "release state: ${state}; tag commit: ${tag_sha:-none}"
             action=go
             if [ "$state" = complete ]; then
-              echo "::notice::${tag} is already released with ${asset} and ${appcast_asset}. Nothing to do."
+              echo "::notice::${tag} is already released with ${asset}, ${dmg_asset} and ${appcast_asset}. Nothing to do."
               action=skip
             elif [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
               # An existing tag means "already released". Nothing here creates a tag
@@ -218,7 +223,7 @@ jobs:
               # and left the tag. Don't publish; tell them.
               case "$state" in
                 none) found="has no release (it was probably deleted)" ;;
-                *) found="has a release without ${asset} and ${appcast_asset} both uploaded" ;;
+                *) found="has a release without all of ${asset}, ${dmg_asset} and ${appcast_asset} uploaded" ;;
               esac
               echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
               action=skip
@@ -239,7 +244,8 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.decide.outputs.skip == 'false'
     # Same runner and toolchain as ci.yml.
     runs-on: macos-26
-    timeout-minutes: 75
+    # Two notary waits (the app, then the disk image), each up to 30 minutes.
+    timeout-minutes: 110
     # Holds the signing secrets. The environment allows only main, so even a
     # mistaken change to the `if` above could not sign from another branch.
     environment: release
@@ -779,6 +785,126 @@ jobs:
           echo "appcast=${appcast}" >> "$GITHUB_OUTPUT"
           echo "zip_sha256=${sha256}" >> "$GITHUB_OUTPUT"
 
+      - name: Build and sign the disk image
+        id: dmg
+        # The download for people; the zip stays the update archive. Made
+        # from the same stapled app the zip holds, after the zip was signed
+        # for the appcast, and nothing here touches the zip. scripts/make-dmg.sh
+        # copies the app in unchanged and writes the Finder window's layout
+        # itself (no Finder scripting); scripts/check-dmg.sh mounts the image
+        # read-only and checks it, including that its PRBar.app is this app
+        # byte for byte. The image is signed with the identity that signed the
+        # app, found only in the temporary keychain, with a secure timestamp.
+        env:
+          APP: ${{ steps.signature.outputs.app }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          keychain="$RUNNER_TEMP/prbar-signing.keychain-db"
+          dmg="build/release/PRBar-v${VERSION}.dmg"
+          scripts/make-dmg.sh "$APP" "$dmg"
+          scripts/check-dmg.sh "$dmg" "$APP"
+
+          app_info=$(codesign -dvv "$APP" 2>&1)
+          authority=$(sed -n '/^Authority=/{s/^Authority=//p;q;}' <<<"$app_info")
+          case "$authority" in
+            "Developer ID Application: "*" (${APPLE_TEAM_ID})") ;;
+            *) echo "::error::the app is signed by '${authority}', not Developer ID Application for the expected team"; exit 1 ;;
+          esac
+          codesign --sign "$authority" --keychain "$keychain" --timestamp "$dmg"
+
+          codesign --verify --strict -vv "$dmg"
+          info=$(codesign -dvv "$dmg" 2>&1)
+          printf '%s\n' "$info" | grep -E '^(Executable|Identifier|Format|Authority|Timestamp|TeamIdentifier)=' || true
+          dmg_authority=$(sed -n '/^Authority=/{s/^Authority=//p;q;}' <<<"$info")
+          [ "$dmg_authority" = "$authority" ] \
+            || { echo "::error::the disk image is signed by '${dmg_authority}', not '${authority}'"; exit 1; }
+          grep -qFx "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$info" \
+            || { echo "::error::the disk image's TeamIdentifier is not the expected team"; exit 1; }
+          grep -q '^Timestamp=' <<<"$info" \
+            || { echo "::error::the disk image's signature has no secure timestamp"; exit 1; }
+          echo "dmg=${dmg}" >> "$GITHUB_OUTPUT"
+
+      - name: Notarize the disk image
+        # The second notary wait: the app inside was notarized above, and
+        # this ticket is for the image itself, so Gatekeeper accepts opening
+        # it.
+        env:
+          DMG: ${{ steps.dmg.outputs.dmg }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          rc=0
+          result=$(xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m --output-format json --no-progress) || rc=$?
+          echo "notarytool submit exit code: ${rc}"
+          printf '%s\n' "$result"
+          id=$(jq -r '.id // empty' <<<"$result" 2>/dev/null || true)
+          status=$(jq -r '.status // empty' <<<"$result" 2>/dev/null || true)
+
+          if [ "$rc" = 0 ] && [ "$status" = Accepted ]; then
+            echo "Notarization of the disk image accepted (submission ${id})."
+            exit 0
+          fi
+
+          echo "::error title=Notarization of the disk image failed::notarytool status '${status:-unknown}', exit code ${rc}. Nothing was published. The notary log follows, if Apple has one."
+          if [[ "$id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+            xcrun notarytool log "$id" \
+              --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+              || echo "::warning::could not fetch the notary log for submission ${id}"
+          fi
+          exit 1
+
+      - name: Staple and verify the disk image
+        id: dmg_final
+        env:
+          APP: ${{ steps.signature.outputs.app }}
+          DMG: ${{ steps.dmg.outputs.dmg }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # The ticket can take a moment to reach Apple's servers after
+          # acceptance, so try a few times.
+          stapled=no
+          for attempt in 1 2 3; do
+            if xcrun stapler staple "$DMG"; then
+              stapled=yes
+              break
+            fi
+            [ "$attempt" = 3 ] || { echo "stapling failed, retrying in 30 seconds"; sleep 30; }
+          done
+          [ "$stapled" = yes ] || { echo "::error::could not staple the notarization ticket to the disk image"; exit 1; }
+
+          # Check the stapled image: its signature, its ticket, and that
+          # Gatekeeper accepts opening it as notarized Developer ID.
+          codesign --verify --strict -vv "$DMG"
+          info=$(codesign -dvv "$DMG" 2>&1)
+          authority=$(sed -n '/^Authority=/{s/^Authority=//p;q;}' <<<"$info")
+          echo "Authority: ${authority}"
+          case "$authority" in
+            "Developer ID Application: "*" (${APPLE_TEAM_ID})") ;;
+            *) echo "::error::the disk image is signed by '${authority}', not Developer ID Application for the expected team"; exit 1 ;;
+          esac
+          grep -qFx "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$info" \
+            || { echo "::error::the disk image's TeamIdentifier is not the expected team"; exit 1; }
+          grep -q '^Timestamp=' <<<"$info" \
+            || { echo "::error::the disk image's signature has no secure timestamp"; exit 1; }
+          xcrun stapler validate "$DMG"
+          assessment=$(spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1) \
+            || { printf '%s\n' "$assessment"; echo "::error::spctl rejected the disk image"; exit 1; }
+          printf '%s\n' "$assessment"
+          grep -qE ': accepted$' <<<"$assessment" \
+            || { echo "::error::spctl did not report the disk image accepted"; exit 1; }
+          grep -qFx 'source=Notarized Developer ID' <<<"$assessment" \
+            || { echo "::error::spctl source for the disk image is not Notarized Developer ID"; exit 1; }
+
+          # And its contents again, after stapling: the app is still the
+          # stapled, verified app byte for byte.
+          scripts/check-dmg.sh "$DMG" "$APP"
+
+          echo "dmg=${DMG}" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha256=$(shasum -a 256 "$DMG" | awk '{ print $1 }')" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         # Works out the release state again from a fresh listing: a re-run of
         # failed jobs keeps `decide`'s outputs from the first attempt, which
@@ -789,28 +915,33 @@ jobs:
           ZIP: ${{ steps.package.outputs.zip }}
           APPCAST: ${{ steps.appcast.outputs.appcast }}
           ZIP_SHA256: ${{ steps.appcast.outputs.zip_sha256 }}
+          DMG: ${{ steps.dmg_final.outputs.dmg }}
+          DMG_SHA256: ${{ steps.dmg_final.outputs.dmg_sha256 }}
         run: |
           # check_release: the one copy of the release rules. `decide` and the publish
           # step each carry this block byte for byte (nothing checks this, so change both together). It reads a
           # fresh release listing and tag lookup and sets releases, state, tag_sha and
           # action: skip (nothing to publish) or go. A release is complete only with
-          # both assets uploaded: the zip and the appcast that signs it.
+          # all three assets uploaded: the zip, the appcast that signs it and the
+          # disk image.
           check_release() {
             tag="v${VERSION}"
             asset="PRBar-${tag}.zip"
             appcast_asset="appcast.xml"
+            dmg_asset="PRBar-${tag}.dmg"
             releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
-            state=$(jq -r --arg tag "$tag" --arg asset "$asset" --arg appcast "$appcast_asset" '
+            state=$(jq -r --arg tag "$tag" --arg asset "$asset" --arg appcast "$appcast_asset" --arg dmg "$dmg_asset" '
               [.[] | select(.tag_name == $tag and .draft == false)]
               | if length == 0 then "none"
                 elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")
-                  and any(.assets[]; .name == $appcast and .state == "uploaded")) then "complete"
+                  and any(.assets[]; .name == $appcast and .state == "uploaded")
+                  and any(.assets[]; .name == $dmg and .state == "uploaded")) then "complete"
                 else "incomplete" end' <<<"$releases")
             tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
             echo "release state: ${state}; tag commit: ${tag_sha:-none}"
             action=go
             if [ "$state" = complete ]; then
-              echo "::notice::${tag} is already released with ${asset} and ${appcast_asset}. Nothing to do."
+              echo "::notice::${tag} is already released with ${asset}, ${dmg_asset} and ${appcast_asset}. Nothing to do."
               action=skip
             elif [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
               # An existing tag means "already released". Nothing here creates a tag
@@ -818,7 +949,7 @@ jobs:
               # and left the tag. Don't publish; tell them.
               case "$state" in
                 none) found="has no release (it was probably deleted)" ;;
-                *) found="has a release without ${asset} and ${appcast_asset} both uploaded" ;;
+                *) found="has a release without all of ${asset}, ${dmg_asset} and ${appcast_asset} uploaded" ;;
               esac
               echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
               action=skip
@@ -826,7 +957,7 @@ jobs:
           }
 
           # Only reached after build, tests, signing, notarization, stapling
-          # and every check passed.
+          # and every check passed, for the app and the disk image.
           check_release
           if [ "$action" = skip ]; then
             exit 0
@@ -871,33 +1002,43 @@ jobs:
             || { echo "::error::no appcast.xml to publish"; exit 1; }
           [ "$(shasum -a 256 "$ZIP" | awk '{ print $1 }')" = "$ZIP_SHA256" ] \
             || { echo "::error::${ZIP} changed after it was signed for the appcast"; exit 1; }
+          # And the disk image is the one that was stapled and checked.
+          [ "$(basename "$DMG")" = "PRBar-${tag}.dmg" ] && [ -s "$DMG" ] \
+            || { echo "::error::no PRBar-${tag}.dmg to publish"; exit 1; }
+          [ "$(shasum -a 256 "$DMG" | awk '{ print $1 }')" = "$DMG_SHA256" ] \
+            || { echo "::error::${DMG} changed after it was stapled and checked"; exit 1; }
 
           if [ "$state" = incomplete ]; then
-            # A published release tagged at this commit that lacks the zip or
-            # the appcast: finish it with this run's zip and the appcast that
-            # signs it. Remove any old appcast first, so the feed never names
-            # a zip it doesn't sign; until the new one is up, the feed is
-            # missing, which Sparkle treats as no update.
+            # A published release tagged at this commit that lacks the zip,
+            # the appcast or the disk image: finish it with all three from
+            # this run, so they hold the same build. Remove any old appcast
+            # first, so the feed never names a zip it doesn't sign; until the
+            # new one is up, the feed is missing, which Sparkle treats as no
+            # update. The appcast goes up last, after the zip it signs.
             if jq -e --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == false) | .assets[] | select(.name == "appcast.xml")] | length > 0' <<<"$releases" >/dev/null; then
               gh release delete-asset "$tag" appcast.xml --yes
             fi
             gh release upload "$tag" "$ZIP" --clobber
+            gh release upload "$tag" "$DMG" --clobber
             gh release upload "$tag" "$APPCAST" --clobber
           else
-            # gh uploads both files to a draft and publishes it, creating the
-            # tag at COMMIT, only once both uploads are done. Until then the
-            # latest release, and its appcast, is the previous one.
-            gh release create "$tag" "$ZIP" "$APPCAST" --target "$COMMIT" --title "$tag" --generate-notes
+            # gh uploads the three files to a draft and publishes it, creating
+            # the tag at COMMIT, only once every upload is done. Until then the
+            # latest release, its appcast and its disk image are the previous
+            # one's.
+            gh release create "$tag" "$ZIP" "$DMG" "$APPCAST" --target "$COMMIT" --title "$tag" --generate-notes
           fi
 
           # What was published is byte for byte what was signed and written.
           check_dir=$(mktemp -d "$RUNNER_TEMP/published.XXXXXX")
-          gh release download "$tag" --dir "$check_dir" --pattern "PRBar-${tag}.zip" --pattern appcast.xml
+          gh release download "$tag" --dir "$check_dir" --pattern "PRBar-${tag}.zip" --pattern "PRBar-${tag}.dmg" --pattern appcast.xml
           cmp "$ZIP" "$check_dir/PRBar-${tag}.zip" \
             || { echo "::error::the published PRBar-${tag}.zip is not the zip this run signed"; exit 1; }
+          cmp "$DMG" "$check_dir/PRBar-${tag}.dmg" \
+            || { echo "::error::the published PRBar-${tag}.dmg is not the disk image this run stapled"; exit 1; }
           cmp "$APPCAST" "$check_dir/appcast.xml" \
             || { echo "::error::the published appcast.xml is not the one this run wrote"; exit 1; }
-          echo "Published ${tag} with PRBar-${tag}.zip and appcast.xml."
+          echo "Published ${tag} with PRBar-${tag}.zip, PRBar-${tag}.dmg and appcast.xml."
 
       - name: Remove signing keychain
         # Runs even when an earlier step failed or the job was cancelled.

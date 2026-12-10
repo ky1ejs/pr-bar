@@ -30,6 +30,7 @@ if [ ! -d "$app" ] || [ -L "$app" ] || [ "$(basename "$app")" != PRBar.app ]; th
   exit 1
 fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$(dirname "$out")"
 out_dir=$(cd "$(dirname "$out")" && pwd)
 out="${out_dir}/$(basename "$out")"
 

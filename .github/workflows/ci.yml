@@ -41,3 +41,22 @@ jobs:
 
       - name: Build and test
         run: xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destination 'platform=macOS' build test
+
+      - name: Build and check the disk image
+        # The release's disk image script, run on the Debug app the step above
+        # built (ad hoc signed; no secrets): builds the image, then mounts it
+        # read-only, checks its contents and window layout, and detaches it.
+        shell: bash
+        run: |
+          settings=$(xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Debug \
+            -destination 'platform=macOS' -showBuildSettings -json)
+          products=$(jq -r '[.[] | select(.target == "PRBar") | .buildSettings.BUILT_PRODUCTS_DIR] | if length == 1 then .[0] else "" end' <<<"$settings")
+          app="${products}/PRBar.app"
+          if [ -z "$products" ] || [ ! -d "$app" ]; then
+            echo "::error::the PRBar.app built above is not at '${app}'"
+            exit 1
+          fi
+          mkdir -p build/dmg
+          scripts/make-dmg.sh "$app" build/dmg/PRBar.dmg
+          scripts/check-dmg.sh build/dmg/PRBar.dmg "$app"
+          hdiutil imageinfo build/dmg/PRBar.dmg | grep -E '^(Format|Format Description|Checksum Type):'
