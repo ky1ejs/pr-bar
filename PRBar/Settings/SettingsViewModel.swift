@@ -18,12 +18,20 @@ final class SettingsViewModel {
     /// A message for the user when the last action failed.
     private(set) var errorMessage: String?
 
+    /// The "Launch at login" toggle's state.
+    let launchAtLogin: LaunchAtLoginModel
+
     @ObservationIgnored private let store: any TokenStore
     /// Called after a token is saved or removed.
     @ObservationIgnored private let onTokenChange: () -> Void
 
-    init(store: any TokenStore, onTokenChange: @escaping () -> Void = {}) {
+    init(
+        store: any TokenStore,
+        launchAtLogin: LaunchAtLoginModel = LaunchAtLoginModel(),
+        onTokenChange: @escaping () -> Void = {}
+    ) {
         self.store = store
+        self.launchAtLogin = launchAtLogin
         self.onTokenChange = onTokenChange
     }
 
@@ -47,6 +55,7 @@ final class SettingsViewModel {
     /// Reads the store. Nothing reads it before the first call, so creating
     /// the model never touches the Keychain.
     func refresh() {
+        launchAtLogin.refresh()
         do {
             status = try store.read() != nil ? .stored : .notStored
             errorMessage = nil
@@ -54,6 +63,13 @@ final class SettingsViewModel {
             status = .unknown
             errorMessage = "Couldn't read the Keychain."
         }
+    }
+
+    /// Called each time the popover opens. While settings is showing, the
+    /// window is kept, so this is what re-reads the login item status after
+    /// the user came back from System Settings.
+    func popoverOpened(settingsShowing: Bool) {
+        if settingsShowing { launchAtLogin.refresh() }
     }
 
     func save() {

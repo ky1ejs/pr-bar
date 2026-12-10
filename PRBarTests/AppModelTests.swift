@@ -50,7 +50,7 @@ struct AppModelTests {
     }
 
     @Test func liveUsesTheKeychain() {
-        // Built only, never started: creating it reads nothing.
+        // Built only, never started: creating it reads nothing, not even the login item status.
         let model = AppModel(mode: .live)
         #expect(model.tokenStore is KeychainTokenStore)
         #expect(model.loadsAtLaunch)

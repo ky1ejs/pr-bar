@@ -36,6 +36,23 @@ struct SettingsView: View {
                     .foregroundStyle(.red)
             }
 
+            Divider()
+
+            Toggle("Launch at login", isOn: Binding(
+                get: { model.launchAtLogin.isOn },
+                set: { model.launchAtLogin.setEnabled($0) }
+            ))
+            if model.launchAtLogin.needsApproval {
+                Text("Allow PR Bar in System Settings to finish turning this on.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Open System Settings") { model.launchAtLogin.openSystemSettings() }
+            }
+            if let message = model.launchAtLogin.errorMessage {
+                Text(message)
+                    .foregroundStyle(.red)
+            }
+
             HStack {
                 Button("Save") { model.save() }
                     .disabled(!model.canSave)
