@@ -147,3 +147,26 @@ struct MenuBarLabelRenderingTests {
         #expect(try width(100) > width(3))
     }
 }
+
+/// Looks at the real status item the app made while hosting these tests.
+/// Hosting tests, the app has no token, so the count is unknown and the
+/// item shows the icon only.
+@MainActor
+struct StatusItemTests {
+    private func statusBarButtons() -> [NSStatusBarButton] {
+        func find(_ view: NSView) -> [NSStatusBarButton] {
+            if let button = view as? NSStatusBarButton { return [button] }
+            return view.subviews.flatMap(find)
+        }
+        return NSApp.windows.compactMap(\.contentView).flatMap(find)
+    }
+
+    @Test func showsIconOnlyWithoutACount() async {
+        await waitUntil { !statusBarButtons().isEmpty }
+        let buttons = statusBarButtons()
+        #expect(buttons.count == 1)
+        let button = buttons.first
+        #expect(button?.image != nil)
+        #expect(button?.title == "")
+    }
+}

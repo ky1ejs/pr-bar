@@ -16,13 +16,6 @@ struct MenuBarLabelTests {
     @Test func largeCountIsCapped() {
         #expect(MenuBarLabel.countText(reviewRequestCount: 100) == "99+")
     }
-
-    @Test func accessibilityLabelSaysTheCount() {
-        #expect(MenuBarLabel.accessibilityLabel(reviewRequestCount: nil) == "PR Bar")
-        #expect(MenuBarLabel.accessibilityLabel(reviewRequestCount: 0) == "PR Bar")
-        #expect(MenuBarLabel.accessibilityLabel(reviewRequestCount: 1) == "PR Bar, 1 review requested")
-        #expect(MenuBarLabel.accessibilityLabel(reviewRequestCount: 4) == "PR Bar, 4 reviews requested")
-    }
 }
 
 /// The tests run inside the app (TEST_HOST), so `Bundle.main` is PRBar.app.

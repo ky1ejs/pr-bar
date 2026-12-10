@@ -17,8 +17,6 @@ struct MenuBarLabel: View {
                 Text(text)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.accessibilityLabel(reviewRequestCount: reviewRequestCount))
     }
 
     /// The count shown beside the icon, or nil for icon only: when the count
@@ -26,13 +24,5 @@ struct MenuBarLabel: View {
     nonisolated static func countText(reviewRequestCount: Int?) -> String? {
         guard let count = reviewRequestCount, count > 0 else { return nil }
         return count > 99 ? "99+" : String(count)
-    }
-
-    nonisolated static func accessibilityLabel(reviewRequestCount: Int?) -> String {
-        switch reviewRequestCount {
-        case let count? where count == 1: "PR Bar, 1 review requested"
-        case let count? where count > 1: "PR Bar, \(count) reviews requested"
-        default: "PR Bar"
-        }
     }
 }
