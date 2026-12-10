@@ -41,6 +41,8 @@ private final class FakeLoginItem: LoginItemService, @unchecked Sendable {
 
 @MainActor
 struct LaunchAtLoginModelTests {
+    let testDefaults = TestDefaults("login")
+
     @Test func turnsOn() {
         let service = FakeLoginItem()
         let model = LaunchAtLoginModel(service: service)
@@ -135,18 +137,23 @@ struct LaunchAtLoginModelTests {
         #expect(model.isOn)
     }
 
-    @Test func liveAppModelReadsNoStatusAtInit() {
+    @Test func liveAppModelReadsNoStatusAtInit() async {
         let service = FakeLoginItem(status: .enabled)
-        let app = AppModel(mode: .live, liveLoginItem: service)
+        let center = FakeNotificationCenter(status: .denied)
+        let app = AppModel(mode: .live, live: .fakes(defaults: testDefaults, loginItem: service, center: center))
         #expect(service.statusReads == 0)
         app.settings.refresh()
         #expect(service.statusReads == 1)
         #expect(app.settings.launchAtLogin.isOn)
+        // The notification status read went to the fake centre, not the real one.
+        await app.notifications.pendingWork?.value
+        #expect(center.statusReads == 1)
+        #expect(app.notifications.authorization == .denied)
     }
 
     @Test func nonLiveModesIgnoreTheLiveLoginItem() {
         let service = FakeLoginItem(status: .enabled)
-        let app = AppModel(mode: .testHost, liveLoginItem: service)
+        let app = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults, loginItem: service))
         app.settings.refresh()
         app.settings.launchAtLogin.setEnabled(false)
         #expect(service.statusReads == 0)
@@ -228,7 +235,7 @@ struct LaunchAtLoginModelTests {
     }
 
     @Test func testHostUsesInertService() {
-        let app = AppModel(mode: .testHost)
+        let app = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults))
         app.settings.launchAtLogin.setEnabled(true)
         #expect(!app.settings.launchAtLogin.isOn)
     }

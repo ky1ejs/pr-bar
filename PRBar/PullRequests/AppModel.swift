@@ -40,6 +40,15 @@ enum LaunchMode: Equatable {
     }
 }
 
+/// The system services a `.live` launch reaches. There are no default
+/// values: `PRBarApp` passes the real ones, and anything else that builds an
+/// `AppModel` (tests) has to name what it passes.
+struct LiveServices {
+    let loginItem: any LoginItemService
+    let notificationCenter: any UserNotificationCenter
+    let defaults: UserDefaults
+}
+
 /// The objects the app's scene shares, built once at launch.
 @MainActor
 final class AppModel {
@@ -53,13 +62,8 @@ final class AppModel {
     /// the app's own defaults.
     static let nonLiveDefaultsSuite = "dev.kylejs.prbar.nonlive"
 
-    /// The `live` arguments are what a `.live` launch uses; tests pass fakes.
-    init(
-        mode: LaunchMode,
-        liveLoginItem: any LoginItemService = MainAppLoginItem(),
-        liveNotificationCenter: any UserNotificationCenter = SystemNotificationCenter(),
-        liveDefaults: UserDefaults = .standard
-    ) {
+    /// `live` is what a `.live` launch uses; other modes ignore it.
+    init(mode: LaunchMode, live: LiveServices) {
         self.mode = mode
         let tokenStore: any TokenStore
         let makeClient: @Sendable (String) -> any PullRequestFetching
@@ -79,14 +83,14 @@ final class AppModel {
         // Only a live launch reaches UNUserNotificationCenter or the app's
         // own defaults; every other mode is inert.
         let notifications = mode == .live
-            ? NotificationsModel(center: liveNotificationCenter, defaults: liveDefaults)
+            ? NotificationsModel(center: live.notificationCenter, defaults: live.defaults)
             : NotificationsModel(center: InertNotificationCenter(), defaults: UserDefaults(suiteName: Self.nonLiveDefaultsSuite)!)
         let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
         self.tokenStore = tokenStore
         self.store = store
         self.notifications = notifications
         // Only a live launch reaches SMAppService; every other mode is inert.
-        let loginItem: any LoginItemService = mode == .live ? liveLoginItem : InertLoginItem()
+        let loginItem: any LoginItemService = mode == .live ? live.loginItem : InertLoginItem()
         self.settings = SettingsViewModel(
             store: tokenStore,
             launchAtLogin: LaunchAtLoginModel(service: loginItem),

@@ -7,7 +7,14 @@ struct PRBarApp: App {
     @State private var model: AppModel
 
     init() {
-        let model = AppModel(mode: LaunchMode.detect())
+        // The only place the real services are built. Creating them reads
+        // nothing; a non-live mode never uses them.
+        let live = LiveServices(
+            loginItem: MainAppLoginItem(),
+            notificationCenter: SystemNotificationCenter(),
+            defaults: .standard
+        )
+        let model = AppModel(mode: LaunchMode.detect(), live: live)
         _model = State(initialValue: model)
         model.start()
     }

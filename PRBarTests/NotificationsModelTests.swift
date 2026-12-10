@@ -229,13 +229,13 @@ struct NotificationsModelTests {
     // MARK: - App wiring
 
     @Test func liveAppModelTouchesNoCentreAtInit() {
-        let app = AppModel(mode: .live, liveLoginItem: InertLoginItem(), liveNotificationCenter: center, liveDefaults: testDefaults.defaults)
+        let app = AppModel(mode: .live, live: .fakes(defaults: testDefaults, center: center))
         #expect(center.touches == 0)
         #expect(app.settings.notifications === app.notifications)
     }
 
     @Test func nonLiveModesIgnoreTheLiveCentre() async {
-        let app = AppModel(mode: .testHost, liveNotificationCenter: center, liveDefaults: testDefaults.defaults)
+        let app = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults, center: center))
         app.start()
         app.settings.refresh()
         app.notifications.pullRequestsLoaded([PullRequestSection.reviewRequested.id: SearchResults(pullRequests: [])])
