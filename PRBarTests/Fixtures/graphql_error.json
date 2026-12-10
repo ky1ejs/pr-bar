@@ -1,0 +1,14 @@
+{
+  "data": null,
+  "errors": [
+    {
+      "type": "INVALID_CURSOR_ARGUMENTS",
+      "path": ["search"],
+      "locations": [{ "line": 2, "column": 3 }],
+      "message": "Something went wrong while executing your query."
+    },
+    {
+      "message": "A second problem."
+    }
+  ]
+}

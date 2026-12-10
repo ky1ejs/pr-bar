@@ -1,0 +1,83 @@
+{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwDOAAAAAc5aaaa1",
+          "number": 101,
+          "title": "Add the GraphQL client",
+          "url": "https://github.com/octo-org/widgets/pull/101",
+          "isDraft": false,
+          "createdAt": "2026-12-01T09:30:00Z",
+          "updatedAt": "2026-12-08T17:45:12Z",
+          "reviewDecision": "APPROVED",
+          "repository": { "nameWithOwner": "octo-org/widgets" },
+          "author": { "login": "octocat" },
+          "commits": {
+            "nodes": [
+              { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+            ]
+          }
+        },
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwDOAAAAAc5aaaa2",
+          "number": 7,
+          "title": "Fix the flaky test",
+          "url": "https://github.com/octo-org/gadgets/pull/7",
+          "isDraft": true,
+          "createdAt": "2026-11-20T12:00:00Z",
+          "updatedAt": "2026-12-02T08:00:00Z",
+          "reviewDecision": "CHANGES_REQUESTED",
+          "repository": { "nameWithOwner": "octo-org/gadgets" },
+          "author": { "login": "hubot" },
+          "commits": {
+            "nodes": [
+              { "commit": { "statusCheckRollup": { "state": "FAILURE" } } }
+            ]
+          }
+        },
+        {
+          "__typename": "Issue"
+        },
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwDOAAAAAc5aaaa3",
+          "number": 3,
+          "title": "Bump the version",
+          "url": "https://github.com/someone/tools/pull/3",
+          "isDraft": false,
+          "createdAt": "2026-12-09T10:00:00Z",
+          "updatedAt": "2026-12-09T10:05:00Z",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "repository": { "nameWithOwner": "someone/tools" },
+          "author": { "login": "octocat" },
+          "commits": {
+            "nodes": [
+              { "commit": { "statusCheckRollup": { "state": "PENDING" } } }
+            ]
+          }
+        },
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwDOAAAAAc5aaaa4",
+          "number": 42,
+          "title": "Update the README",
+          "url": "https://github.com/someone/docs/pull/42",
+          "isDraft": false,
+          "createdAt": "2026-10-01T00:00:00Z",
+          "updatedAt": "2026-10-02T00:00:00Z",
+          "reviewDecision": null,
+          "repository": { "nameWithOwner": "someone/docs" },
+          "author": null,
+          "commits": {
+            "nodes": [
+              { "commit": { "statusCheckRollup": null } }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
