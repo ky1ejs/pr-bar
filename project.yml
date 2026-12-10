@@ -9,11 +9,13 @@ options:
   # generates a project that builds.
   settingPresets: none
 # Sparkle, for in-app updates: the project's only third-party dependency,
-# pinned to an exact release (see AGENTS.md, Releasing).
+# pinned to the commit of its 2.10.1 tag, so a moved tag can't change what is
+# built. Bump it together with SIGN_UPDATE_SHA256 in release.yml (see
+# AGENTS.md, Releasing).
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    revision: ab7d71291238df6e0492143b120c9b696a35f603 # Sparkle 2.10.1
 settings:
   base:
     SDKROOT: macosx

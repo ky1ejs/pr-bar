@@ -626,32 +626,37 @@ jobs:
         id: appcast
         # Signs the final zip, after stapling and after the zip was made and
         # checked; nothing changes the zip after this. sign_update comes from
-        # the Sparkle package this build resolved, pinned in project.yml, whose
-        # download Swift Package Manager checks against the checksum in that
-        # release's Package.swift. The private key reaches it only on stdin
-        # (from printf, a shell builtin, so it is never on a command line); no
-        # file holds it and nothing prints it.
+        # the Sparkle package this build resolved at the commit project.yml
+        # pins; Swift Package Manager checks its download against the checksum
+        # in that commit's Package.swift, and this step checks the binary's
+        # SHA-256 against SIGN_UPDATE_SHA256 before giving it the key. The key
+        # reaches it only on stdin (from printf, a shell builtin, so it is never
+        # on a command line); no file holds it and nothing prints it.
         env:
           APP: ${{ steps.signature.outputs.app }}
           ZIP: ${{ steps.package.outputs.zip }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          # SHA-256 of bin/sign_update in Sparkle's prebuilt artifact bundle
+          # (Sparkle-for-Swift-Package-Manager.zip) at the revision project.yml
+          # pins (Sparkle 2.10.1). Change it together with that revision.
+          SIGN_UPDATE_SHA256: 43c249771bafc3aa581228abae00731a012d324691b8292860896635050be76b
         run: |
           umask 077
           info="$APP/Contents/Info.plist"
           plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$info"; }
 
-          # The Sparkle version project.yml pins, and the one this build used.
-          pins=$(grep -E '^[[:space:]]*exactVersion:' project.yml || true)
+          # The Sparkle commit project.yml pins, and the one this build used.
+          pins=$(grep -E '^[[:space:]]*revision:' project.yml || true)
           if [ "$(printf '%s\n' "$pins" | grep -c .)" != 1 ]; then
-            echo "::error::project.yml must pin exactly one package (Sparkle) with exactVersion"
+            echo "::error::project.yml must pin exactly one package (Sparkle) with revision"
             exit 1
           fi
-          pinned=$(printf '%s' "$pins" | sed -E 's/^[[:space:]]*exactVersion:[[:space:]]*"?([^"[:space:]#]*)"?.*$/\1/')
+          pinned=$(printf '%s' "$pins" | sed -E 's/^[[:space:]]*revision:[[:space:]]*"?([0-9a-f]{40})"?([[:space:]].*)?$/\1/')
           resolved_file="PRBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-          resolved=$(jq -r '[.pins[] | select(.identity == "sparkle") | .state.version] | if length == 1 then .[0] else "" end' "$resolved_file")
+          resolved=$(jq -r '[.pins[] | select(.identity == "sparkle") | .state.revision] | if length == 1 then .[0] else "" end' "$resolved_file")
           echo "Sparkle pinned: ${pinned}; resolved: ${resolved:-none}"
-          if [ -z "$pinned" ] || [ "$resolved" != "$pinned" ]; then
-            echo "::error::the build resolved Sparkle '${resolved}', not the pinned ${pinned}"
+          if ! [[ "$pinned" =~ ^[0-9a-f]{40}$ ]] || [ "$resolved" != "$pinned" ]; then
+            echo "::error::the build resolved Sparkle '${resolved}', not the pinned revision ${pinned}"
             exit 1
           fi
           sign_update="build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
@@ -659,7 +664,14 @@ jobs:
             echo "::error::sign_update is not in the resolved Sparkle package at ${sign_update}"
             exit 1
           fi
-          shasum -a 256 "$sign_update"
+          # The binary that receives the key must be the one reviewed: checked
+          # here, in the step that uses it, right before the key is piped in.
+          actual=$(shasum -a 256 "$sign_update" | awk '{ print $1 }')
+          if [ "$actual" != "$SIGN_UPDATE_SHA256" ]; then
+            echo "::error title=sign_update checksum mismatch::${sign_update} has SHA-256 ${actual}, not ${SIGN_UPDATE_SHA256}. The update key was not used and nothing was published. If Sparkle was bumped on purpose, update SIGN_UPDATE_SHA256 in release.yml with the revision in project.yml."
+            exit 1
+          fi
+          echo "sign_update SHA-256 ${actual} matches."
 
           # Sign. sign_update prints only the signature with -p. Its output is
           # never printed: on a bad key it can echo the key back.
