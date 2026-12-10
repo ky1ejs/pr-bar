@@ -130,10 +130,15 @@ struct GitHubClient: Sendable {
     /// GitHub's minimum wait when it names no time: one minute.
     static let defaultWait: TimeInterval = 60
 
-    /// The longest wait taken from a header: one hour, the length of
-    /// GitHub's primary rate-limit window. A longer value is clamped to it,
+    /// The longest wait taken from `x-ratelimit-reset`: one hour, the length
+    /// of GitHub's primary rate-limit window. A later reset is clamped to it,
     /// so a bad header can't park the client for days or overflow a `Date`.
     static let maxWait: TimeInterval = 3600
+
+    /// The longest wait taken from `retry-after`: 24 hours. GitHub documents
+    /// no bound, so the value is honoured as sent; this only keeps a junk
+    /// value such as 1e12 from producing an absurd date.
+    static let maxRetryAfter: TimeInterval = 86400
 
     /// When to try again, following GitHub's documentation: `retry-after`
     /// (seconds) when present; otherwise `x-ratelimit-reset` (epoch seconds),
@@ -143,20 +148,22 @@ struct GitHubClient: Sendable {
     ///
     /// A header counts only if it is a finite, non-negative number. The
     /// result is always after `now` (a date that isn't becomes now plus
-    /// `defaultWait`) and at most `maxWait` after it.
+    /// `defaultWait`). `retry-after` is honoured as sent, at most
+    /// `maxRetryAfter` after `now`; `x-ratelimit-reset` is at most `maxWait`
+    /// after it.
     private static func resetDate(_ response: HTTPURLResponse?, now: Date) -> Date {
         let fallback = now.addingTimeInterval(defaultWait)
-        let candidate: Date
         if let retryAfter = response?.value(forHTTPHeaderField: "retry-after").flatMap(headerNumber) {
-            candidate = now.addingTimeInterval(min(retryAfter, maxWait))
+            let candidate = now.addingTimeInterval(min(retryAfter, maxRetryAfter))
+            return candidate > now ? candidate : fallback
         } else if response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0",
                   let reset = response?.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(headerNumber) {
-            candidate = Date(timeIntervalSince1970: reset)
+            let candidate = Date(timeIntervalSince1970: reset)
+            guard candidate > now else { return fallback }
+            return min(candidate, now.addingTimeInterval(maxWait))
         } else {
             return fallback
         }
-        guard candidate > now else { return fallback }
-        return min(candidate, now.addingTimeInterval(maxWait))
     }
 
     /// A header value as a number, or nil unless it is finite and not negative.

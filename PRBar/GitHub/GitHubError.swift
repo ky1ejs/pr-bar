@@ -8,8 +8,9 @@ enum GitHubError: Error, Equatable, Sendable {
     /// HTTP 429; HTTP 403 with rate-limit headers or a message about a rate
     /// limit; a GraphQL `RATE_LIMITED` error; or an HTTP 200 with no search
     /// results that has `x-ratelimit-remaining: 0` or a message about a rate
-    /// limit. `resetAt` is when to try again: the time GitHub gave, or one
-    /// minute after the response when it gave none or an unusable one. The
+    /// limit. `resetAt` is when to try again: the time from `retry-after`
+    /// (up to 24 hours) or `x-ratelimit-reset` (up to an hour), or one minute
+    /// after the response when GitHub gave none or an unusable one. The
     /// client always sets it, but the type allows nil.
     case rateLimited(resetAt: Date?)
     /// HTTP 200 with an `errors` array and no search results, and no sign of

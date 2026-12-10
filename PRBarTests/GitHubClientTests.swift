@@ -401,10 +401,28 @@ struct GitHubClientErrorTests {
         #expect(error == .rateLimited(resetAt: now.addingTimeInterval(60)))
     }
 
-    /// The upper bound is one hour, GitHub's primary window.
-    @Test(arguments: ["1e12", "86400", "3601"])
-    func hugeRetryAfterIsClampedToAnHour(value: String) async throws {
+    /// `retry-after` is honoured as sent, up to a 24-hour sanity cap.
+    @Test(arguments: ["1e12", "86401", "172800"])
+    func hugeRetryAfterIsCappedAtADay(value: String) async throws {
         let transport = try StubTransport(status: 403, headers: ["Retry-After": value], fixture: "secondary_rate_limit")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(86400)))
+    }
+
+    @Test(arguments: [("3601", 3601.0), ("7200", 7200.0), ("86400", 86400.0)])
+    func retryAfterBeyondAnHourIsHonoured(value: String, seconds: Double) async throws {
+        let transport = try StubTransport(status: 403, headers: ["Retry-After": value], fixture: "secondary_rate_limit")
+        let error = await fetchError(transport)
+        #expect(error == .rateLimited(resetAt: now.addingTimeInterval(seconds)))
+    }
+
+    /// `x-ratelimit-reset` is the primary window, so it is clamped to an hour.
+    @Test func resetBeyondAnHourIsClampedToAnHour() async throws {
+        let transport = try StubTransport(
+            status: 403,
+            headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "\(Int(now.timeIntervalSince1970) + 7200)"],
+            fixture: "unauthorized"
+        )
         let error = await fetchError(transport)
         #expect(error == .rateLimited(resetAt: now.addingTimeInterval(3600)))
     }
