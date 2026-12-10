@@ -25,10 +25,14 @@ extension LiveServices {
 /// A device flow that never reaches GitHub. `requestCode()` answers from a
 /// script, in order, then repeats the last answer. `pollForToken` waits
 /// until the test finishes it, and ends with `.cancelled` at once when its
-/// task is cancelled, as `DeviceFlow` does.
+/// task is cancelled, as `DeviceFlow` does. With `ignoresCancellation`, a
+/// poll keeps waiting after its task is cancelled and returns whatever the
+/// test finishes it with: a grant that arrives late, as from a real flow
+/// whose cancellation lands after its last check.
 final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
     private let lock = NSLock()
     private var codes: [Result<DeviceAuthorization, DeviceFlowError>]
+    private let ignoresCancellation: Bool
     private var waiting: [(id: UUID, continuation: CheckedContinuation<Result<AccessGrant, DeviceFlowError>, Never>)] = []
     private var _requestCount = 0
     private var _pollCount = 0
@@ -38,20 +42,25 @@ final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
 
     static func authorization(
         userCode: String = "WDJB-MJHT",
-        expiresAt: Date = Date(timeIntervalSince1970: 1_800_000_900)
+        expiresAt: Date = Date(timeIntervalSince1970: 1_800_000_900),
+        verificationURL: URL = URL(string: "https://github.com/login/device")!
     ) -> DeviceAuthorization {
         DeviceAuthorization(
             deviceCode: "device-\(userCode)",
             userCode: userCode,
-            verificationURL: URL(string: "https://github.com/login/device")!,
+            verificationURL: verificationURL,
             expiresAt: expiresAt,
             interval: .seconds(5)
         )
     }
 
-    init(codes: [Result<DeviceAuthorization, DeviceFlowError>] = [.success(FakeDeviceFlow.authorization())]) {
+    init(
+        codes: [Result<DeviceAuthorization, DeviceFlowError>] = [.success(FakeDeviceFlow.authorization())],
+        ignoresCancellation: Bool = false
+    ) {
         precondition(!codes.isEmpty)
         self.codes = codes
+        self.ignoresCancellation = ignoresCancellation
     }
 
     var requestCount: Int { lock.withLock { _requestCount } }
@@ -91,10 +100,11 @@ final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
             _pollCount += 1
             _polledCodes.append(authorization.userCode)
         }
+        let ignoresCancellation = self.ignoresCancellation
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let count: Int? = lock.withLock {
-                    if Task.isCancelled {
+                    if Task.isCancelled && !ignoresCancellation {
                         _cancelledPolls += 1
                         return nil
                     }
@@ -108,6 +118,7 @@ final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
                 }
             }
         } onCancel: {
+            if ignoresCancellation { return }
             let (cancelled, remaining) = lock.withLock {
                 guard let index = waiting.firstIndex(where: { $0.id == id }) else {
                     return (nil as CheckedContinuation<Result<AccessGrant, DeviceFlowError>, Never>?, waiting.count)

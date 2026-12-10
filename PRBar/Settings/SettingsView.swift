@@ -115,8 +115,9 @@ private struct SignInView: View {
                 Spacer()
                 Button("Cancel") { model.cancel() }
             }
-        case .waiting(let userCode, let verificationURL, let expiresAt):
-            waiting(userCode: userCode, verificationURL: verificationURL, expiresAt: expiresAt)
+        case .waiting(let userCode, _, let expiresAt):
+            // The model only shows a code whose page is on github.com.
+            waiting(userCode: userCode, expiresAt: expiresAt)
         case .failed(let message):
             Text(message)
                 .foregroundStyle(.red)
@@ -125,7 +126,7 @@ private struct SignInView: View {
         }
     }
 
-    private func waiting(userCode: String, verificationURL: URL, expiresAt: Date) -> some View {
+    private func waiting(userCode: String, expiresAt: Date) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Enter this code on GitHub:")
                 .foregroundStyle(.secondary)
@@ -136,7 +137,7 @@ private struct SignInView: View {
                 Spacer()
                 Button(model.codeCopied ? "Copied" : "Copy") { model.copyCode() }
             }
-            Button("Open \(verificationURL.host() ?? "GitHub")") { model.openVerificationPage() }
+            Button("Open github.com") { model.openVerificationPage() }
                 .buttonStyle(.borderedProminent)
             HStack {
                 TimelineView(.periodic(from: .now, by: 1)) { context in

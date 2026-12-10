@@ -16,7 +16,8 @@ final class SignInModel {
         case idle
         /// Asking GitHub for a code.
         case requestingCode
-        /// Showing the code while polling for the token.
+        /// Showing the code while polling for the token. `verificationURL`
+        /// is always an `https` page on github.com.
         case waiting(userCode: String, verificationURL: URL, expiresAt: Date)
         /// The flow ended without a token. Shown with a way to start again.
         case failed(message: String)
@@ -75,6 +76,11 @@ final class SignInModel {
             do throws(DeviceFlowError) {
                 let authorization = try await flow.requestCode()
                 guard generation == self.generation else { return }
+                // Only a github.com page may reach the opener, whichever
+                // flow produced the code.
+                guard DeviceFlow.isGitHubVerificationURL(authorization.verificationURL) else {
+                    throw .untrustedVerificationURL
+                }
                 phase = .waiting(
                     userCode: authorization.userCode,
                     verificationURL: authorization.verificationURL,

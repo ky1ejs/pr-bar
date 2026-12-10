@@ -259,6 +259,115 @@ struct SignInTests {
         #expect(harness.changes == 1)
     }
 
+    // MARK: - A grant that arrives after its sign-in was stopped
+
+    // The real flow can return a grant after its task is cancelled, when
+    // the cancel lands after its last check. These flows do just that.
+
+    @Test func lateGrantAfterCancelIsNotSaved() async throws {
+        let harness = SignInHarness("late-cancel", flow: FakeDeviceFlow(ignoresCancellation: true))
+        await harness.startAndWaitForCode()
+        harness.signIn.cancel()
+        harness.flow.finishPoll(with: .success(repoGrant))
+        await harness.signIn.replaced?.value
+
+        #expect(harness.flow.cancelledPolls == 0)
+        #expect(harness.signIn.phase == .idle)
+        #expect(try harness.tokenStore.read() == nil)
+        #expect(harness.storedSource == nil)
+        #expect(harness.changes == 0)
+    }
+
+    @Test func lateGrantAfterRestartIsNotSavedAndTheNewSignInGoesOn() async throws {
+        let first = FakeDeviceFlow.authorization(userCode: "AAAA-1111")
+        let second = FakeDeviceFlow.authorization(userCode: "BBBB-2222")
+        let harness = SignInHarness("late-restart", flow: FakeDeviceFlow(
+            codes: [.success(first), .success(second)], ignoresCancellation: true
+        ))
+        await harness.startAndWaitForCode()
+        let firstRun = try #require(harness.signIn.running)
+        harness.signIn.start()
+        await harness.flow.waitUntilPolling(2)
+        let secondRun = try #require(harness.signIn.running)
+
+        // The first sign-in's poll started first, so it gets this grant.
+        harness.flow.finishPoll(with: .success(repoGrant))
+        await firstRun.value
+
+        #expect(try harness.tokenStore.read() == nil)
+        #expect(harness.storedSource == nil)
+        #expect(harness.changes == 0)
+        #expect(harness.signIn.running == secondRun)
+        #expect(harness.signIn.phase == .waiting(
+            userCode: "BBBB-2222", verificationURL: second.verificationURL, expiresAt: second.expiresAt
+        ))
+
+        let secondGrant = AccessGrant(accessToken: "gho_second", scopes: ["repo"])
+        try await harness.finishPoll(with: .success(secondGrant))
+        #expect(try harness.tokenStore.read() == "gho_second")
+        #expect(harness.storedSource == "signIn")
+        #expect(harness.changes == 1)
+        #expect(harness.signIn.phase == .idle)
+    }
+
+    @Test func lateGrantAfterAPastedTokenDoesNotReplaceIt() async throws {
+        let harness = SignInHarness("late-paste", flow: FakeDeviceFlow(ignoresCancellation: true))
+        await harness.startAndWaitForCode()
+        harness.settings.input = "ghp_pasted"
+        harness.settings.save()
+        await harness.reload?.value
+        harness.flow.finishPoll(with: .success(repoGrant))
+        await harness.signIn.replaced?.value
+        await harness.reload?.value
+
+        #expect(try harness.tokenStore.read() == "ghp_pasted")
+        #expect(harness.settings.tokenSource == .pasted)
+        #expect(harness.storedSource == "pasted")
+        #expect(harness.changes == 1)
+        #expect(harness.factory.tokens == ["ghp_pasted"])
+        #expect(harness.signIn.phase == .idle)
+    }
+
+    // MARK: - Verification page
+
+    nonisolated static let hostileVerificationURLs = [
+        "file:///System/Applications/Calculator.app",
+        "http://github.com/login/device",
+        "https://evil.example/login/device",
+        "x-apple.systempreferences:com.apple.preference.security",
+        "https://github.com@evil.example/login/device",
+        "https://gist.github.com/login/device",
+    ]
+
+    @Test(arguments: hostileVerificationURLs)
+    func codeWithAPageOffGitHubEndsTheSignInAndOpensNothing(url: String) async throws {
+        let authorization = FakeDeviceFlow.authorization(verificationURL: try #require(URL(string: url)))
+        let harness = SignInHarness("hostile-url", flow: FakeDeviceFlow(codes: [.success(authorization)]))
+        harness.signIn.start()
+        let running = try #require(harness.signIn.running)
+        // Should the code ever show, press Open and Copy as the user would,
+        // then cancel, so the test fails instead of waiting on the poll.
+        let user = Task {
+            await harness.flow.waitUntilPolling(1)
+            guard !Task.isCancelled else { return }
+            harness.signIn.openVerificationPage()
+            harness.signIn.copyCode()
+            harness.signIn.cancel()
+        }
+        await running.value
+
+        #expect(harness.signIn.phase == .failed(
+            message: try #require(DeviceFlowError.untrustedVerificationURL.errorDescription)
+        ))
+        harness.signIn.openVerificationPage()
+        harness.signIn.copyCode()
+        user.cancel()
+        await user.value
+        #expect(harness.opener.opened.isEmpty)
+        #expect(harness.pasteboard.copied.isEmpty)
+        #expect(harness.flow.pollCount == 0)
+    }
+
     @Test func closingSettingsAndThePopoverKeepsPolling() async throws {
         let harness = SignInHarness("close")
         harness.settings.refresh()

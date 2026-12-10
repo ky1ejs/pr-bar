@@ -96,6 +96,7 @@ struct DeviceFlow: Sendable {
         } catch {
             throw .decoding(Self.describe(error, in: "device code response"))
         }
+        guard Self.isGitHubVerificationURL(body.verificationURI) else { throw .untrustedVerificationURL }
         let interval: Duration = body.interval.map { $0 > 0 ? .seconds($0) : Self.defaultInterval } ?? Self.defaultInterval
         return DeviceAuthorization(
             deviceCode: body.deviceCode,
@@ -104,6 +105,20 @@ struct DeviceFlow: Sendable {
             expiresAt: received.addingTimeInterval(TimeInterval(body.expiresIn)),
             interval: interval
         )
+    }
+
+    /// Whether `url` is a page on github.com that the app may open: the
+    /// `https` scheme, the host `github.com` exactly (any case), no user or
+    /// password, and no port but 443. Anything else, such as `file:`,
+    /// `http:`, another host, a subdomain, or
+    /// `https://github.com@evil.example/`, is refused.
+    static func isGitHubVerificationURL(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return parts.scheme?.lowercased() == "https"
+            && parts.percentEncodedHost?.lowercased() == "github.com"
+            && parts.user == nil
+            && parts.password == nil
+            && (parts.port == nil || parts.port == 443)
     }
 
     // MARK: - Step 3: poll for the token

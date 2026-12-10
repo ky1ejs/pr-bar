@@ -220,6 +220,30 @@ struct DeviceFlowCodeTests {
         #expect(DeviceFlow.defaultInterval == .seconds(5))
     }
 
+    @Test(arguments: [
+        "file:///System/Applications/Calculator.app",
+        "http://github.com/login/device",
+        "https://evil.example/login/device",
+        "x-apple.systempreferences:com.apple.preference.security",
+        "https://github.com@evil.example/login/device",
+        "https://gist.github.com/login/device",
+        "https://github.com.evil.example/login/device",
+        "https://user@github.com/login/device",
+        "https://github.com:8443/login/device",
+    ])
+    func verificationPageOffGitHubEndsTheRequest(url: String) async throws {
+        #expect(!DeviceFlow.isGitHubVerificationURL(try #require(URL(string: url))))
+        let device = #"{"device_code":"dc","user_code":"AAAA-BBBB","verification_uri":"\#(url)","expires_in":900,"interval":5}"#
+        let harness = Harness([.json(device)])
+        let result = await capture { () async throws(DeviceFlowError) in try await harness.flow.requestCode() }
+        #expect(result.failure == .untrustedVerificationURL)
+    }
+
+    @Test(arguments: ["https://github.com/login/device", "https://GitHub.com/login/device", "https://github.com:443/login/device"])
+    func verificationPageOnGitHubIsAccepted(url: String) throws {
+        #expect(DeviceFlow.isGitHubVerificationURL(try #require(URL(string: url))))
+    }
+
     @Test func transportFailureEndsTheRequest() async {
         let harness = Harness([.offline])
         let result = await capture { () async throws(DeviceFlowError) in try await harness.flow.requestCode() }
@@ -597,7 +621,7 @@ struct DeviceFlowRedactionTests {
         let errors: [DeviceFlowError] = [
             .expiredToken, .accessDenied, .deviceFlowDisabled, .incorrectClientCredentials,
             .incorrectDeviceCode, .unsupportedGrantType, .codeExpired, .unexpectedError(code: "x"),
-            .httpStatus(500), .transport("offline"), .decoding("bad"), .cancelled,
+            .httpStatus(500), .transport("offline"), .decoding("bad"), .untrustedVerificationURL, .cancelled,
         ]
         for error in errors {
             #expect(!error.description.isEmpty)
