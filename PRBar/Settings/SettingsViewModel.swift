@@ -1,6 +1,6 @@
 import Observation
 
-/// State and actions behind the settings view. Never exposes the stored token.
+/// State and actions behind the settings view. Never shows the stored token.
 @MainActor
 @Observable
 final class SettingsViewModel {
@@ -53,16 +53,21 @@ final class SettingsViewModel {
     }
 
     /// Reads the store. Nothing reads it before the first call, so creating
-    /// the model never touches the Keychain.
-    func refresh() {
+    /// the model never touches the Keychain. Returns what it read, so the
+    /// pull request store can reuse it instead of reading again.
+    @discardableResult
+    func refresh() -> Result<String?, any Error> {
         launchAtLogin.refresh()
-        do {
-            status = try store.read() != nil ? .stored : .notStored
+        let read = Result { try store.read() }
+        switch read {
+        case .success(let token):
+            status = token != nil ? .stored : .notStored
             errorMessage = nil
-        } catch {
+        case .failure:
             status = .unknown
             errorMessage = "Couldn't read the Keychain."
         }
+        return read
     }
 
     /// Called each time the popover opens. While settings is showing, the
