@@ -4,7 +4,7 @@ import Foundation
 extension LiveServices {
     /// Fakes for every service a `.live` `AppModel` reaches, so no test
     /// reaches SMAppService, UNUserNotificationCenter, the app's defaults,
-    /// GitHub's device flow, the browser or the clipboard.
+    /// GitHub's device flow, the browser, the clipboard or Sparkle.
     @MainActor
     static func fakes(
         defaults: TestDefaults,
@@ -13,11 +13,12 @@ extension LiveServices {
         center: any UserNotificationCenter = FakeNotificationCenter(),
         deviceFlow: any DeviceFlowing = FakeDeviceFlow(),
         urlOpener: any URLOpener = FakeURLOpener(),
-        pasteboard: any PasteboardWriter = FakePasteboard()
+        pasteboard: any PasteboardWriter = FakePasteboard(),
+        makeUpdater: @escaping @MainActor () -> any AppUpdater = { FakeUpdater() }
     ) -> LiveServices {
         LiveServices(
             tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults,
-            deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard
+            deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard, makeUpdater: makeUpdater
         )
     }
 }
@@ -133,6 +134,26 @@ final class FakeDeviceFlow: DeviceFlowing, @unchecked Sendable {
         }
         return try result.get()
     }
+}
+
+/// An updater that never reaches Sparkle or the network. Counts what the app
+/// asks of it.
+@MainActor
+final class FakeUpdater: AppUpdater {
+    var canCheckForUpdates = true
+    var automaticallyChecksForUpdates = true {
+        didSet { automaticSets.append(automaticallyChecksForUpdates) }
+    }
+    var onChange: (() -> Void)?
+    private(set) var startCount = 0
+    private(set) var checkCount = 0
+    /// Every value the app set `automaticallyChecksForUpdates` to.
+    private(set) var automaticSets: [Bool] = []
+
+    init() {}
+
+    func start() { startCount += 1 }
+    func checkForUpdates() { checkCount += 1 }
 }
 
 /// Records the URLs it was asked to open, and opens nothing.

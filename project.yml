@@ -8,6 +8,14 @@ options:
   # xcodegen's presets, so an install that can't find its presets still
   # generates a project that builds.
   settingPresets: none
+# Sparkle, for in-app updates: the project's only third-party dependency,
+# pinned to the commit of its 2.10.1 tag, so a moved tag can't change what is
+# built. Bump it together with SIGN_UPDATE_SHA256 in release.yml (see
+# AGENTS.md, Releasing).
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    revision: ab7d71291238df6e0492143b120c9b696a35f603 # Sparkle 2.10.1
 settings:
   base:
     SDKROOT: macosx
@@ -70,10 +78,52 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        # Sparkle: the feed is the latest release's appcast, every update must
+        # carry an EdDSA signature from this key, and automatic checks are on
+        # at Sparkle's default interval without asking first.
+        SUFeedURL: https://github.com/ky1ejs/pr-bar/releases/latest/download/appcast.xml
+        SUPublicEDKey: UAbVHSrxFu+P8LUNGEsuSLOGnSihxvekBs1XgtPM6zs=
+        SUEnableAutomaticChecks: true
+    dependencies:
+      - package: Sparkle
+    postBuildScripts:
+      # Xcode signs the embedded Sparkle.framework with this target's identity
+      # but leaves the helpers inside it with Sparkle's ad hoc signatures,
+      # which notarization rejects. Re-sign each of them, then the framework,
+      # with the same identity, the hardened runtime and this configuration's
+      # flags (Release: a secure timestamp), as Sparkle's documentation shows.
+      # Runs after the framework is embedded and before Xcode signs the app.
+      # It writes inside the built app, which the user script sandbox does
+      # not allow, so this target turns that sandbox off (below).
+      - name: Sign Sparkle helpers
+        basedOnDependencyAnalysis: false
+        shell: /bin/bash
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/Sparkle.framework
+        script: |
+          set -euo pipefail
+          if [ "${CODE_SIGNING_ALLOWED:-YES}" != YES ] || [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            echo "Code signing is off; not re-signing Sparkle."
+            exit 0
+          fi
+          fw="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/Sparkle.framework"
+          b="${fw}/Versions/B"
+          read -r -a flags <<<"${OTHER_CODE_SIGN_FLAGS:-}"
+          sign() {
+            echo "Signing ${*: -1} with the hardened runtime and flags: ${flags[*]+${flags[*]}}"
+            /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime ${flags[@]+"${flags[@]}"} "$@"
+          }
+          sign "${b}/XPCServices/Installer.xpc"
+          sign --preserve-metadata=entitlements "${b}/XPCServices/Downloader.xpc"
+          sign "${b}/Autoupdate"
+          sign "${b}/Updater.app"
+          sign "$fw"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.prbar
         GENERATE_INFOPLIST_FILE: NO
+        # For "Sign Sparkle helpers", which re-signs code inside the built app.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
   PRBarTests:
     type: bundle.unit-test

@@ -53,6 +53,9 @@ struct LiveServices {
     let deviceFlow: any DeviceFlowing
     let urlOpener: any URLOpener
     let pasteboard: any PasteboardWriter
+    /// Builds Sparkle's updater. Called only for a `.live` launch, so no
+    /// other mode ever creates it.
+    let makeUpdater: @MainActor () -> any AppUpdater
 }
 
 /// The objects the app's scene shares, built once at launch.
@@ -103,11 +106,15 @@ final class AppModel {
         let signIn = mode == .live
             ? SignInModel(flow: live.deviceFlow, urlOpener: live.urlOpener, pasteboard: live.pasteboard)
             : SignInModel(flow: InertDeviceFlow(), urlOpener: InertURLOpener(), pasteboard: InertPasteboard())
+        // Only a live launch creates Sparkle's updater; every other mode is
+        // inert.
+        let updater: any AppUpdater = mode == .live ? live.makeUpdater() : InertUpdater()
         self.settings = SettingsViewModel(
             store: tokenStore,
             launchAtLogin: LaunchAtLoginModel(service: loginItem),
             notifications: notifications,
             signIn: signIn,
+            updates: UpdatesModel(updater: updater),
             defaults: defaults
         ) {
             Task { await store.tokenDidChange() }
@@ -117,11 +124,12 @@ final class AppModel {
     /// Whether launching loads pull requests and starts the timer.
     var loadsAtLaunch: Bool { mode != .testHost }
 
-    /// Starts handling notification clicks, loads the sections for the menu
-    /// bar count and starts the refresh timer.
+    /// Starts handling notification clicks and the updater, loads the
+    /// sections for the menu bar count and starts the refresh timer.
     func start() {
         guard loadsAtLaunch else { return }
         notifications.activate()
+        settings.updates.start()
         store.startTimer()
         Task { await store.refresh() }
     }
