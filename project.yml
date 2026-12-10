@@ -22,9 +22,14 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     SWIFT_VERSION: "6.0"
     PRODUCT_NAME: $(TARGET_NAME)
-    # The app's version. The release workflow reads MARKETING_VERSION from
-    # this line (it must stay a plain X.Y.Z, and appear only once) and
-    # overrides CURRENT_PROJECT_VERSION with the workflow run number.
+    # The app's version, as a floor. The release workflow reads
+    # MARKETING_VERSION from this line (it must stay a plain X.Y.Z, and appear
+    # only once) and releases the next patch above the highest vX.Y.Z tag,
+    # unless this value is higher, in which case it releases this value. It
+    # passes the released version to the build; this line is never updated by
+    # a release. Edit it by hand only for a minor or major bump, set above the
+    # latest tag. The workflow also overrides CURRENT_PROJECT_VERSION with its
+    # run number, the build number. See AGENTS.md, Releasing.
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     ALWAYS_SEARCH_USER_PATHS: NO
