@@ -16,13 +16,14 @@
 ///   pull request shown in one load and hidden in the next (SSO access
 ///   lapsing or being granted between loads) is taken as having left, and
 ///   notifies again when it is shown again.
-/// - A full page (`GitHubClient.pageSize` results, counting the ones GitHub
-///   hid) may not be the whole list, so absence from it doesn't count as
+/// - A full page (`GitHubClient.pageSize` nodes as GitHub returned them,
+///   null and non-pull-request nodes included) may not be the whole list, so absence from it doesn't count as
 ///   leaving: the section adds what it shows to its baseline and removes only
 ///   what it shows no longer matching. The remaining edge: a pull request that
 ///   really leaves and comes back while the list stays at or above the page
 ///   size doesn't notify again. The first load below a full page sets the
-///   baseline to what it shows.
+///   baseline to what it shows. And a pull request beyond the page notifies
+///   the first time it is shown, however long it has been in the list.
 ///
 /// "Review requested" notifies for each pull request not in its baseline, so
 /// one that leaves and comes back notifies again. "Authored" notifies for each
@@ -74,7 +75,7 @@ struct NotificationTracker: Equatable, Sendable {
 
         var seen = Set<PullRequest.ID>()
         let added = matches.filter { !baseline.contains($0.id) && seen.insert($0.id).inserted }
-        if results.pullRequests.count + results.partialErrors.count >= GitHubClient.pageSize {
+        if results.nodeCount >= GitHubClient.pageSize {
             let shown = Set(results.pullRequests.map(\.id))
             return (baseline.subtracting(shown).union(matchIDs), added)
         }

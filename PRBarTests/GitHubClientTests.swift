@@ -147,6 +147,15 @@ struct GitHubClientDecodingTests {
         )])
     }
 
+    @Test func nodeCountIncludesNullAndNonPullRequestNodes() throws {
+        // search_full: four pull requests and an issue.
+        #expect(try GitHubClient.decode(try Fixture.data("search_full")).nodeCount == 5)
+        // search_partial: a null node, a pull request and an issue.
+        let partial = try GitHubClient.decode(try Fixture.data("search_partial"))
+        #expect(partial.pullRequests.count == 1)
+        #expect(partial.nodeCount == 3)
+    }
+
     @Test func errorsWithNullSearchAreGraphQLError() throws {
         let json = #"{"data":{"search":null},"errors":[{"type":"FORBIDDEN","message":"No access."}]}"#
         #expect(throws: GitHubError.graphQL(messages: ["No access."])) {

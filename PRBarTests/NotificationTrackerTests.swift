@@ -237,14 +237,47 @@ struct NotificationTrackerTests {
     }
 
     @Test func hiddenResultsCountTowardsAFullPage() {
-        // 49 shown and 1 hidden fill the page: the list may go on past it.
+        // 49 shown and 1 null node fill the page: the list may go on past it.
         let size = GitHubClient.pageSize
         var tracker = NotificationTracker()
         _ = tracker.update(reviewRequested: page(0..<size), authored: nil)
-        let shown = results((1..<size).map { makePullRequest(id: "r\($0)") }, partial: true)
+        let shown = SearchResults(
+            pullRequests: (1..<size).map { makePullRequest(id: "r\($0)") },
+            partialErrors: [PartialError(type: "FORBIDDEN", message: "SAML")],
+            nodeCount: size
+        )
         #expect(tracker.update(reviewRequested: shown, authored: nil).isEmpty)
         #expect(tracker.reviewRequested?.contains("r0") == true)
         #expect(tracker.update(reviewRequested: page(0..<size), authored: nil).isEmpty)
+    }
+
+    /// Review requests `r<lower>` up to `r<upper - 1>`, with `errors` errors
+    /// and `nullNodes` null nodes alongside them.
+    private func partialPage(_ range: Range<Int>, errors: Int, nullNodes: Int = 0) -> SearchResults {
+        SearchResults(
+            pullRequests: range.map { makePullRequest(id: "r\($0)") },
+            partialErrors: Array(repeating: PartialError(type: "FORBIDDEN", message: "No access."), count: errors),
+            nodeCount: range.count + nullNodes
+        )
+    }
+
+    @Test func errorsDontCountTowardsAFullPage() {
+        // 26 pull requests, each with an error on one field, hide nothing:
+        // 26 nodes is a short page however many errors come with it.
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: partialPage(0..<26, errors: 26), authored: nil)
+        _ = tracker.update(reviewRequested: partialPage(1..<26, errors: 25), authored: nil)
+        let posted = tracker.update(reviewRequested: partialPage(0..<26, errors: 26), authored: nil)
+        #expect(posted.summary == ["reviewRequested-r0"])
+    }
+
+    @Test func nullNodesFillAPageWhateverTheErrorCount() {
+        // 46 shown and 4 null nodes reported by one error fill the page.
+        var tracker = NotificationTracker()
+        _ = tracker.update(reviewRequested: partialPage(0..<46, errors: 1, nullNodes: 4), authored: nil)
+        let next = tracker.update(reviewRequested: partialPage(1..<47, errors: 1, nullNodes: 4), authored: nil)
+        #expect(next.summary == ["reviewRequested-r46"])
+        #expect(tracker.update(reviewRequested: partialPage(0..<46, errors: 1, nullNodes: 4), authored: nil).isEmpty)
     }
 
     @Test func aFullPageUpdatesTheChecksItShows() {

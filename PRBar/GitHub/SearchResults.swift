@@ -11,10 +11,14 @@ import Foundation
 struct SearchResults: Equatable, Sendable {
     let pullRequests: [PullRequest]
     let partialErrors: [PartialError]
+    /// How many nodes GitHub returned for the page, counting null nodes and
+    /// results that aren't pull requests. Defaults to `pullRequests.count`.
+    let nodeCount: Int
 
-    init(pullRequests: [PullRequest], partialErrors: [PartialError] = []) {
+    init(pullRequests: [PullRequest], partialErrors: [PartialError] = [], nodeCount: Int? = nil) {
         self.pullRequests = pullRequests
         self.partialErrors = partialErrors
+        self.nodeCount = nodeCount ?? pullRequests.count
     }
 
     /// True when GitHub reported errors, so some results may be missing.
