@@ -7,17 +7,23 @@ struct PopoverView: View {
     let store: PullRequestStore
     let settings: SettingsViewModel
     @State private var showingSettings = false
+    /// Header and footer heights, so the list knows how much room it has.
+    @State private var top: CGFloat = 0
+    @State private var bottom: CGFloat = 0
+    private var chromeHeight: CGFloat { top + bottom }
 
     var body: some View {
         Group {
             if showingSettings {
-                SettingsView(model: settings) { showingSettings = false }
-                    .padding()
+                SizedScrollView(chrome: 0) {
+                    SettingsView(model: settings) { showingSettings = false }
+                        .padding()
+                }
             } else {
                 content
             }
         }
-        .frame(width: 360, alignment: .leading)
+        .frame(width: PopoverSizing.width, alignment: .leading)
         .onAppear { popoverOpened() }
         // The window is kept between openings, so onAppear alone may not
         // run each time; it becomes key every time it opens.
@@ -40,21 +46,27 @@ struct PopoverView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal)
-                .padding(.vertical, 10)
-            Divider()
-            mainContent(for: store.tokenState)
-            Divider()
-            HStack {
-                Spacer()
-                Button("Quit PR Bar") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .keyboardShortcut("q")
+            VStack(spacing: 0) {
+                header
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+                Divider()
             }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
+            .reportHeight { top = $0 }
+            mainContent(for: store.tokenState)
+            VStack(spacing: 0) {
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Quit PR Bar") {
+                        NSApplication.shared.terminate(nil)
+                    }
+                    .keyboardShortcut("q")
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            }
+            .reportHeight { bottom = $0 }
         }
     }
 
@@ -93,7 +105,7 @@ struct PopoverView: View {
         case .unreadable:
             MessageView(text: PopoverMessages.tokenUnreadable, buttonTitle: "Open Settings", action: openSettings)
         case .unknown, .present:
-            ScrollView {
+            SizedScrollView(chrome: chromeHeight) {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(PullRequestStore.sections) { section in
                         SectionView(
@@ -105,7 +117,6 @@ struct PopoverView: View {
                 }
                 .padding()
             }
-            .frame(maxHeight: 480)
         }
     }
 }
