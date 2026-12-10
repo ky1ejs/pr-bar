@@ -8,15 +8,17 @@ It works with github.com only. It does not support GitHub Enterprise Server or o
 
 To run the app: macOS 14 or later, and a GitHub personal access token (see [Create a token](#create-a-token)).
 
-To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI builds with Xcode 26.6 on macOS 26, and the project must also build with Xcode 27.1. `AGENTS.md` says to use xcodegen 2.49.0 or newer, which is the version CI pins.
+To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI builds with Xcode 26.6 on macOS 26, and the project must also build with Xcode 27.1. CI pins xcodegen 2.49.0. Older local installs also work: `AGENTS.md` records that 2.44.1 generates a project that differs only in metadata and still builds and tests.
 
 ## Install a release
 
-Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`. The app is a universal binary (Apple silicon and Intel).
+Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.0.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. It is ad hoc signed and not notarized.
+
+A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds, tests and signs the app, then tags and publishes it. `AGENTS.md` has the details under Releasing.
 
 1. Download the zip from the releases page and unzip it (Safari may do this for you).
 2. Move `PRBar.app` to your Applications folder and open it.
-3. macOS will refuse to open it, because the app is ad hoc signed and not notarized. The alert says Apple cannot check the app for malicious software. Click Done. Do not click Move to Trash.
+3. macOS will refuse to open it, because the app is ad hoc signed and not notarized. I expect the alert to say that Apple cannot check the app for malicious software, but I have not seen it. Click Done. Do not click Move to Trash.
 4. Open System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app.
 5. Enter your login password, then click Open.
 
@@ -101,7 +103,7 @@ Rules and limits, from `PRBar/Notifications/NotificationTracker.swift`:
 - The first load after launch or after a token change notifies nothing. It only records what is there. Changes that happen while the app is closed are not notified.
 - A section that fails to load notifies nothing and keeps its previous record. The other section is still compared.
 - Hidden pull requests (see Partial results) are treated as not there. A pull request that is hidden in one load and shown in the next counts as new and notifies.
-- When a section is full (50 results), a pull request that leaves and comes back while the list stays full may not notify again. A pull request beyond the first 50 notifies the first time it is shown.
+- A full page is 50 results as GitHub returned them, including any it returned as null or that are not pull requests. A full page may not be the whole list, so absence from it does not count as leaving. A pull request that really leaves and comes back while the list stays full does not notify again. The first load below a full page resets the record to what it shows. A pull request beyond the first 50 notifies the first time it is shown, however long it has been in the list.
 
 Notifications are on by default. The setting is the "Notify about review requests and failed checks" switch in settings. Turning it off stops notifications, and changes that happen while it is off are not notified when you turn it back on. macOS asks for permission the first time there is something to post, not at launch. If you refuse, or notifications are off for PR Bar in System Settings, the switch stays on and settings shows a note to allow them under Notifications.
 
@@ -154,4 +156,4 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 ## Development
 
-`AGENTS.md` has the project layout, the build and test command CI runs, the xcodegen guidance, and the constraints (Swift and SwiftUI only, no third-party dependencies, the token only in the Keychain). Change `project.yml`, not the generated project.
+`AGENTS.md` has the project layout, the build and test command CI runs, the xcodegen guidance, how releases are made, and the constraints (Swift and SwiftUI only, no third-party dependencies, the token only in the Keychain). Change `project.yml`, not the generated project.
