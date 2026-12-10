@@ -12,19 +12,24 @@ To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI bui
 
 ## Install a release
 
-Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.0.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. It is ad hoc signed and not notarized.
+Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.1.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. From v0.1.1, releases are signed with a Developer ID certificate and notarized by Apple.
 
-A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds, tests and signs the app, then tags and publishes it. `AGENTS.md` has the details under Releasing.
+A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds and tests the app, signs it with the Developer ID certificate, has Apple notarize it, then tags and publishes it. `AGENTS.md` has the details under Releasing.
 
 1. Download the zip from the releases page and unzip it (Safari may do this for you).
 2. Move `PRBar.app` to your Applications folder.
-3. Open `PRBar.app`. macOS blocks it, because the app is ad hoc signed and not notarized. The wording of the alert depends on the macOS version. Close the alert. Do not choose Move to Trash.
-4. **macOS 14:** in Finder, Control-click (or right-click) `PRBar.app` and choose Open from the shortcut menu, then click Open in the dialog. Do not start the app from Launchpad, which has no shortcut menu.
-5. **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. macOS may then ask you to confirm and to enter your login password; the exact prompts depend on the macOS version.
-
-macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
+3. Open `PRBar.app`. macOS may ask you to confirm that you want to open an app downloaded from the internet; click Open.
 
 PR Bar's icon appears in the menu bar. Click it, click the gear icon, and paste a token.
+
+### v0.1.0
+
+v0.1.0 was ad hoc signed and not notarized, so macOS blocks it when you open it. Use a later release if you can. To open v0.1.0 anyway, open it once, close the alert (do not choose Move to Trash), then:
+
+- **macOS 14:** in Finder, Control-click (or right-click) `PRBar.app` and choose Open from the shortcut menu, then click Open in the dialog. Do not start the app from Launchpad, which has no shortcut menu.
+- **macOS 15 and later** (also available on macOS 14): open the Apple menu, then System Settings, then Privacy & Security. Scroll to the Security section and click Open Anyway. Apple says this button is available for about an hour after you try to open the app. macOS may then ask you to confirm and to enter your login password; the exact prompts depend on the macOS version.
+
+macOS then saves PR Bar as an exception, and you can open it by double-clicking. These steps follow Apple's guide, [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and its macOS 14 version.
 
 ## Create a token
 
@@ -130,7 +135,7 @@ Click Done to go back to the lists.
 
 The token is stored in the macOS Keychain, as a generic password item with service `dev.kylejs.prbar` and account `github-token`. It is not written to `UserDefaults`, files or logs. It is sent only in the `Authorization` header of requests to `https://api.github.com/graphql`. The notifications setting is stored in `UserDefaults`.
 
-**Keychain.** The token is in your login keychain. It is not synced to iCloud. PR Bar is ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. If it asks, enter your login password and click Always Allow. Signing with a stable identity is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 this way is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
+**Keychain.** The token is in your login keychain. It is not synced to iCloud. v0.1.0 and builds you make yourself are ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. If it asks, enter your login password and click Always Allow. Releases from v0.1.1 are signed with a stable Developer ID identity, which should stop that prompt after updates, but this is not yet confirmed. The rest of the work on how the token is stored is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 ad hoc signed is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
 
 ## Build from source
 
@@ -140,10 +145,10 @@ You need Xcode and xcodegen (see [Requirements](#requirements)). From a clone:
 git clone https://github.com/ky1ejs/pr-bar.git
 cd pr-bar
 xcodegen generate
-xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'platform=macOS' -derivedDataPath build/DerivedData build
+xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'platform=macOS' -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY=- build
 ```
 
-`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS does not show the unidentified-developer warning described in [Install a release](#install-a-release); that warning applies to a downloaded release.
+`xcodegen generate` writes `PRBar.xcodeproj` and `PRBar/Info.plist` from `project.yml`. Neither is committed. The Release configuration signs with a Developer ID certificate that only the release workflow has; `CODE_SIGN_IDENTITY=-` signs your build ad hoc instead. The build puts the app at `build/DerivedData/Build/Products/Release/PRBar.app`. A build made on your own Mac is not quarantined, so macOS opens it without a warning even though it is not notarized.
 
 To run it, either open the app from the command line:
 

@@ -16,16 +16,31 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 
 ## Layout
 
-- `project.yml`: xcodegen spec. App target `PRBar` (bundle ID `dev.kylejs.prbar`, `LSUIElement = YES`, ad hoc signed with `CODE_SIGN_IDENTITY = "-"`, no team) and unit test target `PRBarTests`, hosted in the app.
+- `project.yml`: xcodegen spec. App target `PRBar` (bundle ID `dev.kylejs.prbar`, `LSUIElement = YES`) and unit test target `PRBarTests`, hosted in the app. Signing is manual. Debug is ad hoc signed (`CODE_SIGN_IDENTITY = "-"`) with no team, so build and test need no certificate. Release is signed with "Developer ID Application", the hardened runtime, a secure timestamp (`OTHER_CODE_SIGN_FLAGS = --timestamp`) and no injected `get-task-allow` entitlement; its team comes from `DEVELOPMENT_TEAM`, which the release workflow passes.
 - `PRBar/`: app sources. `PRBarApp.swift` is the entry point: a `MenuBarExtra` with `.menuBarExtraStyle(.window)`.
 - `PRBarTests/`: unit tests, written with Swift Testing.
 - `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`.
-- `.github/workflows/release.yml`: on every push to `main`, tags and publishes a release when the version has none (see Releasing).
+- `.github/workflows/release.yml`: on every push to `main`, signs, notarizes, tags and publishes a release when the version has none (see Releasing).
 - `.loop/settings.md`: settings for the agent loop that works on this repo.
 
 ## Releasing
 
-Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then builds, tests and ad hoc signs the app, tags `v<version>` on that commit and publishes a GitHub release with `PRBar-v<version>.zip`. The build number is the workflow run number. Never push a tag by hand. A push to `main` whose version is already released does nothing. The app is a universal binary (arm64 and x86_64): the release build uses a generic macOS destination and the workflow fails unless `lipo -archs` shows both. If tag `v<version>` exists at another commit and the release has no zip, the run exits 0 with a warning annotation and publishes nothing: bump `MARKETING_VERSION`, or delete that tag and run the workflow again from `main`.
+Bump `MARKETING_VERSION` in `project.yml` (plain `X.Y.Z`) and merge. `release.yml` then runs two jobs:
+
+- `decide` (no environment, no secrets, read-only token) reads the version and checks for a release. A push to `main` whose version is already released does nothing. If tag `v<version>` exists at another commit and the release has no zip, it exits 0 with a warning annotation and publishes nothing: bump `MARKETING_VERSION`, or delete that tag and run the workflow again from `main`.
+- `release` starts only when `decide` says to publish. It is the only job that uses the `release` environment and its secrets. It builds and tests, imports the certificate into a temporary keychain, builds the universal Release app signed with Developer ID, notarizes it with `notarytool`, staples the ticket, checks the app and the unzipped zip (`codesign`, `stapler validate`, `spctl` reporting Notarized Developer ID, the team, both architectures, version and build number), then tags `v<version>` on that commit and publishes `PRBar-v<version>.zip`. A last step deletes the keychain and the decoded certificate even when an earlier step fails.
+
+The build number is the workflow run number. Never push a tag by hand. The app is a universal binary (arm64 and x86_64): the release build uses a generic macOS destination and the workflow fails unless `lipo -archs` shows both.
+
+The `release` environment is restricted to `main` and holds five secrets: `MACOS_CERTIFICATE` (base64 of the Developer ID Application `.p12`), `MACOS_CERTIFICATE_PWD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. If any is empty, the `release` job fails at its first step and names it. Agents never read or set them.
+
+To build Release locally without the certificate, override the identity to ad hoc:
+
+```sh
+xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY=- build
+```
+
+Without `CODE_SIGN_IDENTITY=-`, a Release build fails with `No signing certificate "Developer ID Application" found`.
 
 ## Constraints
 

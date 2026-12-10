@@ -1,20 +1,28 @@
 name: Release
 
-# Publishes a GitHub release when the version in project.yml has none yet.
-# Runs only for pushes to main and manual dispatches, never for pull requests.
+# Publishes a Developer ID signed, notarized GitHub release when the version
+# in project.yml has none yet. Runs only for pushes to main and manual
+# dispatches, never for pull requests.
+#
+# Two jobs. `decide` reads the version and decides whether to publish; it has
+# no environment and no secrets. `release` signs, notarizes, staples and
+# publishes; it is the only job that declares the `release` environment and
+# the only one that references secrets. It starts only when `decide` says
+# there is something to publish.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
 # One release run at a time per ref, and a run that is already publishing is
-# never cancelled. The group is keyed on the ref, so a dispatch from another
-# branch (whose job is skipped by the `if` below) lands in its own group and
-# can never cancel or replace a run on main. Only runs on main can publish,
-# and they all share the group `release-refs/heads/main`: a run queued behind
-# a publishing one waits, then sees the finished release and exits without
-# building. (GitHub keeps one pending run per group; a newer pending run on
-# main replaces an older one, which is fine: it checks out a newer main.)
+# never cancelled. The group covers the whole run (both jobs). It is keyed on
+# the ref, so a dispatch from another branch (whose jobs are skipped by the
+# `if`s below) lands in its own group and can never cancel or replace a run on
+# main. Only runs on main can publish, and they all share the group
+# `release-refs/heads/main`: a run queued behind a publishing one waits, then
+# sees the finished release and exits without building. (GitHub keeps one
+# pending run per group; a newer pending run on main replaces an older one,
+# which is fine: it checks out a newer main.)
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -22,20 +30,25 @@ concurrency:
 permissions: {}
 
 jobs:
-  release:
-    # Same runner and toolchain as ci.yml.
+  decide:
+    # Same runner as ci.yml.
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 10
     # A manual dispatch from another branch must not tag that branch's commit.
+    # When this job is skipped, `release` (which needs it) is skipped too, so
+    # the environment's main-only rule is never even asked.
     if: github.ref == 'refs/heads/main'
     permissions:
-      contents: write
+      contents: read
     defaults:
       run:
         shell: bash
     env:
       GH_REPO: ${{ github.repository }}
-      BUILD_NUMBER: ${{ github.run_number }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      skip: ${{ steps.check.outputs.skip }}
+      state: ${{ steps.check.outputs.state }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,17 +78,17 @@ jobs:
           tag="v${VERSION}"
           asset="PRBar-${tag}.zip"
 
-          # All releases, drafts included. A leftover draft comes from an
-          # earlier run that died while uploading.
+          # Published releases. This job's read-only token can't see drafts;
+          # the release job looks for leftover drafts itself, just before it
+          # publishes.
           releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
           state=$(jq -r --arg tag "$tag" --arg asset "$asset" '
             [.[] | select(.tag_name == $tag and .draft == false)]
             | if length == 0 then "none"
               elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")) then "complete"
               else "incomplete" end' <<<"$releases")
-          drafts=$(jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == true) | .id] | join(" ")' <<<"$releases")
           tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
-          echo "release state: ${state}; draft ids: ${drafts:-none}; tag commit: ${tag_sha:-none}"
+          echo "release state: ${state}; tag commit: ${tag_sha:-none}"
 
           if [ "$state" = complete ]; then
             echo "::notice::${tag} is already released with ${asset}. Nothing to do."
@@ -96,16 +109,60 @@ jobs:
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "state=${state}" >> "$GITHUB_OUTPUT"
-          echo "drafts=${drafts}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: decide
+    # Runs only when `decide` ran on main and said to publish. An empty or
+    # missing output (decide failed or was skipped) is not 'false'.
+    if: github.ref == 'refs/heads/main' && needs.decide.outputs.skip == 'false'
+    # Same runner and toolchain as ci.yml.
+    runs-on: macos-26
+    timeout-minutes: 75
+    # Holds the signing secrets. The environment allows only main, so even a
+    # mistaken change to the `if` above could not sign from another branch.
+    environment: release
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_REPO: ${{ github.repository }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      VERSION: ${{ needs.decide.outputs.version }}
+    # Secrets reach scripts only through `env:`, never through `${{ }}` inside
+    # a script, and no step here uses `set -x`.
+    steps:
+      - name: Check signing secrets
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || missing="${missing:+${missing}, }${name}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Signing secrets missing::These secrets are empty or not set in the 'release' environment: ${missing}. Nothing was built or published. Set them with: gh secret set <NAME> --env release"
+            exit 1
+          fi
+          if ! [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error title=Bad APPLE_TEAM_ID::APPLE_TEAM_ID is not a 10-character team ID (capital letters and digits). Nothing was built or published."
+            exit 1
+          fi
+          echo "All five signing secrets are set."
+
+      - uses: actions/checkout@v4
 
       - name: Select Xcode
-        if: steps.check.outputs.skip != 'true'
         run: |
           sudo xcode-select -s /Applications/Xcode_26.6.app
           xcodebuild -version
 
       - name: Install xcodegen
-        if: steps.check.outputs.skip != 'true'
         # Pinned release, verified by checksum. The zip holds bin/ and share/;
         # the binary reads its setting presets from share/, so keep the layout.
         env:
@@ -119,37 +176,93 @@ jobs:
           echo "$RUNNER_TEMP/xcodegen-dist/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate project
-        if: steps.check.outputs.skip != 'true'
         run: |
           xcodegen --version
           xcodegen generate
 
       - name: Test
-        if: steps.check.outputs.skip != 'true'
-        # Debug, as in ci.yml: the tests use @testable import, which needs
-        # the testability that only the Debug configuration enables.
+        # Debug, as in ci.yml: ad hoc signed, no certificate needed. The tests
+        # use @testable import, which needs the testability that only the
+        # Debug configuration enables.
         run: |
           xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Debug \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build test
 
+      - name: Import signing certificate
+        # A temporary keychain under RUNNER_TEMP with a random password. The
+        # decoded .p12 lives only in RUNNER_TEMP and is deleted right after
+        # the import, and again by the cleanup step at the end.
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          keychain="$RUNNER_TEMP/prbar-signing.keychain-db"
+          p12="$RUNNER_TEMP/prbar-signing.p12"
+          umask 077
+
+          keychain_pwd=$(openssl rand -hex 32)
+          echo "::add-mask::${keychain_pwd}"
+
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$p12"
+          if [ ! -s "$p12" ]; then
+            echo "::error::MACOS_CERTIFICATE did not decode to a file (it must be the base64 of a .p12)"
+            exit 1
+          fi
+
+          security create-keychain -p "$keychain_pwd" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pwd" "$keychain"
+          security import "$p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign >/dev/null
+          rm -f "$p12"
+          # Lets codesign use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pwd" "$keychain" >/dev/null
+
+          # Put the keychain first in the user search list and keep every
+          # keychain already there (the login keychain included).
+          existing=()
+          while IFS= read -r line; do
+            line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
+            if [ -n "$line" ] && [ "$line" != "$keychain" ]; then
+              existing+=("$line")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          echo "Keychain search list:"
+          security list-keychains -d user
+
+          count=$(security find-identity -v -p codesigning "$keychain" \
+            | grep -cF "\"Developer ID Application: " | tr -d ' ' || true)
+          team_count=$(security find-identity -v -p codesigning "$keychain" \
+            | grep -F "\"Developer ID Application: " | grep -cF "(${APPLE_TEAM_ID})\"" | tr -d ' ' || true)
+          if [ "$count" != 1 ] || [ "$team_count" != 1 ]; then
+            echo "::error::MACOS_CERTIFICATE must hold exactly one valid Developer ID Application identity, for the team in APPLE_TEAM_ID (found ${count:-0}, ${team_count:-0} for that team)"
+            exit 1
+          fi
+          echo "Imported one Developer ID Application identity."
+
       - name: Build Release
-        if: steps.check.outputs.skip != 'true'
         # A generic destination builds every architecture in ARCHS (arm64 and
-        # x86_64); 'platform=macOS' builds only the runner's own.
+        # x86_64); 'platform=macOS' builds only the runner's own. project.yml
+        # signs Release with "Developer ID Application", the hardened runtime
+        # and a secure timestamp; DEVELOPMENT_TEAM picks the team.
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           xcodebuild -project PRBar.xcodeproj -scheme PRBar -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build/DerivedData \
-            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
 
-      - name: Verify and zip
-        id: package
-        if: steps.check.outputs.skip != 'true'
+      - name: Check signature
+        id: signature
+        # Fail before uploading anything to Apple if the signature is not one
+        # notarization accepts.
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           apps=$(find build/DerivedData/Build/Products/Release -maxdepth 1 -name PRBar.app -type d)
           if [ "$(printf '%s\n' "$apps" | grep -c .)" != 1 ]; then
@@ -157,8 +270,107 @@ jobs:
             exit 1
           fi
           app="$apps"
+          codesign --verify --deep --strict "$app"
+          info=$(codesign -dvv "$app" 2>&1)
+          authority=$(sed -n '/^Authority=/{s/^Authority=//p;q;}' <<<"$info")
+          echo "Authority: ${authority}"
+          case "$authority" in
+            "Developer ID Application: "*" (${APPLE_TEAM_ID})") ;;
+            *) echo "::error::signed by '${authority}', not Developer ID Application for the expected team"; exit 1 ;;
+          esac
+          grep -qFx "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$info" \
+            || { echo "::error::TeamIdentifier is not the expected team"; exit 1; }
+          grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$info" \
+            || { echo "::error::the hardened runtime is not enabled"; exit 1; }
+          grep -q '^Timestamp=' <<<"$info" \
+            || { echo "::error::the signature has no secure timestamp"; exit 1; }
+          entitlements=$(codesign -d --entitlements - --xml "$app" 2>/dev/null)
+          if grep -q 'get-task-allow' <<<"$entitlements"; then
+            echo "::error::the app has the get-task-allow entitlement, which notarization rejects"
+            exit 1
+          fi
+          echo "app=${app}" >> "$GITHUB_OUTPUT"
+
+      - name: Notarize
+        # notarytool takes a zip, not a bare .app. This zip is only for the
+        # submission; the published zip is made from the stapled app below.
+        env:
+          APP: ${{ steps.signature.outputs.app }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          dir="$RUNNER_TEMP/notarize"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          zip="$dir/PRBar.zip"
+          ditto -c -k --keepParent "$APP" "$zip"
+
+          rc=0
+          result=$(xcrun notarytool submit "$zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m --output-format json --no-progress) || rc=$?
+          echo "notarytool submit exit code: ${rc}"
+          printf '%s\n' "$result"
+          id=$(jq -r '.id // empty' <<<"$result" 2>/dev/null || true)
+          status=$(jq -r '.status // empty' <<<"$result" 2>/dev/null || true)
+
+          if [ "$rc" = 0 ] && [ "$status" = Accepted ]; then
+            echo "Notarization accepted (submission ${id})."
+            exit 0
+          fi
+
+          echo "::error title=Notarization failed::notarytool status '${status:-unknown}', exit code ${rc}. Nothing was published. The notary log follows, if Apple has one."
+          if [[ "$id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+            xcrun notarytool log "$id" \
+              --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+              || echo "::warning::could not fetch the notary log for submission ${id}"
+          fi
+          exit 1
+
+      - name: Staple
+        env:
+          APP: ${{ steps.signature.outputs.app }}
+        run: |
+          # The ticket can take a moment to reach Apple's servers after
+          # acceptance, so try a few times.
+          for attempt in 1 2 3; do
+            if xcrun stapler staple "$APP"; then
+              exit 0
+            fi
+            [ "$attempt" = 3 ] || { echo "stapling failed, retrying in 30 seconds"; sleep 30; }
+          done
+          echo "::error::could not staple the notarization ticket to PRBar.app"
+          exit 1
+
+      - name: Verify and zip
+        id: package
+        env:
+          APP: ${{ steps.signature.outputs.app }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
           check_app() {
             codesign --verify --deep --strict "$1"
+            info=$(codesign -dvv "$1" 2>&1)
+            authority=$(sed -n '/^Authority=/{s/^Authority=//p;q;}' <<<"$info")
+            echo "Authority: ${authority}"
+            case "$authority" in
+              "Developer ID Application: "*" (${APPLE_TEAM_ID})") ;;
+              *) echo "::error::signed by '${authority}', not Developer ID Application for the expected team"; return 1 ;;
+            esac
+            grep -qFx "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$info" \
+              || { echo "::error::TeamIdentifier is not the expected team"; return 1; }
+
+            xcrun stapler validate "$1"
+
+            assessment=$(spctl -a -vv -t exec "$1" 2>&1) \
+              || { printf '%s\n' "$assessment"; echo "::error::spctl rejected the app"; return 1; }
+            printf '%s\n' "$assessment"
+            grep -qE ': accepted$' <<<"$assessment" \
+              || { echo "::error::spctl did not report accepted"; return 1; }
+            grep -qFx 'source=Notarized Developer ID' <<<"$assessment" \
+              || { echo "::error::spctl source is not Notarized Developer ID"; return 1; }
+
             archs=$(lipo -archs "$1/Contents/MacOS/PRBar")
             echo "archs: ${archs}"
             case " ${archs} " in
@@ -173,12 +385,13 @@ jobs:
             [ "$short" = "$VERSION" ] || { echo "::error::CFBundleShortVersionString ${short} is not ${VERSION}"; return 1; }
             [ "$build" = "$BUILD_NUMBER" ] || { echo "::error::CFBundleVersion ${build} is not ${BUILD_NUMBER}"; return 1; }
           }
-          check_app "$app"
+          check_app "$APP"
 
+          # The published zip is made from the stapled app.
           mkdir -p build/release
           zip="build/release/PRBar-v${VERSION}.zip"
           rm -f "$zip"
-          ditto -c -k --keepParent "$app" "$zip"
+          ditto -c -k --keepParent "$APP" "$zip"
 
           # Check what was zipped, not what was built.
           unpacked=$(mktemp -d "$RUNNER_TEMP/unzipped.XXXXXX")
@@ -187,19 +400,21 @@ jobs:
           echo "zip=${zip}" >> "$GITHUB_OUTPUT"
 
       - name: Publish release
-        if: steps.check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ github.sha }}
-          STATE: ${{ steps.check.outputs.state }}
-          DRAFTS: ${{ steps.check.outputs.drafts }}
+          STATE: ${{ needs.decide.outputs.state }}
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
           tag="v${VERSION}"
 
-          # Only reached after build, tests, codesign and zip all passed.
-          for id in $DRAFTS; do
+          # Only reached after build, tests, signing, notarization, stapling
+          # and every check passed. A leftover draft comes from an earlier run
+          # that died while uploading; delete it first.
+          releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
+          drafts=$(jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == true) | .id] | join(" ")' <<<"$releases")
+          echo "draft ids: ${drafts:-none}"
+          for id in $drafts; do
             [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::bad draft id"; exit 1; }
             gh api -X DELETE "repos/${GH_REPO}/releases/${id}"
           done
@@ -214,3 +429,20 @@ jobs:
           fi
 
           gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "PRBar-${tag}.zip"
+
+      - name: Remove signing keychain
+        # Runs even when an earlier step failed or the job was cancelled.
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/prbar-signing.keychain-db"
+          if [ -e "$keychain" ]; then
+            # Also removes it from the search list.
+            if security delete-keychain "$keychain"; then
+              echo "Signing keychain deleted."
+            else
+              echo "::warning::could not delete the signing keychain"
+            fi
+          fi
+          rm -f "$RUNNER_TEMP/prbar-signing.p12"
+          rm -rf "$RUNNER_TEMP/notarize"
+          echo "Certificate file and notarization zip removed."
