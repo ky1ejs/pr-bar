@@ -13,11 +13,20 @@ struct GitHubClient: Sendable {
     private let token: String
     private let transport: any HTTPTransport
     private let endpoint: URL
+    private let now: @Sendable () -> Date
 
-    init(token: String, transport: any HTTPTransport = URLSession.shared, endpoint: URL = defaultEndpoint) {
+    /// `now` is the clock behind a rate limit's reset date when GitHub gives
+    /// no time of its own. Tests pass a fixed one.
+    init(
+        token: String,
+        transport: any HTTPTransport = URLSession.shared,
+        endpoint: URL = defaultEndpoint,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.token = token
         self.transport = transport
         self.endpoint = endpoint
+        self.now = now
     }
 
     func fetch(_ section: PullRequestSection) async throws(GitHubError) -> SearchResults {
@@ -39,8 +48,9 @@ struct GitHubClient: Sendable {
             throw .transport(Self.describe(error))
         }
 
-        try Self.checkStatus(response, body: data)
-        return try Self.decode(data, response: response)
+        let received = now()
+        try Self.checkStatus(response, body: data, now: received)
+        return try Self.decode(data, response: response, now: received)
     }
 
     func makeRequest(searchQuery: String) -> URLRequest {
@@ -83,7 +93,7 @@ struct GitHubClient: Sendable {
 
     // MARK: - Responses
 
-    private static func checkStatus(_ response: HTTPURLResponse, body: Data) throws(GitHubError) {
+    private static func checkStatus(_ response: HTTPURLResponse, body: Data, now: Date) throws(GitHubError) {
         let status = response.statusCode
         switch status {
         case 200..<300:
@@ -92,7 +102,7 @@ struct GitHubClient: Sendable {
             throw .unauthorized
         case 403, 429:
             if status == 429 || hasRateLimitHeaders(response) || mentionsRateLimit(body) {
-                throw .rateLimited(resetAt: resetDate(response))
+                throw .rateLimited(resetAt: resetDate(response, now: now))
             }
             throw .httpStatus(status)
         default:
@@ -117,19 +127,28 @@ struct GitHubClient: Sendable {
         return payload.message.localizedCaseInsensitiveContains("rate limit")
     }
 
-    private static func resetDate(_ response: HTTPURLResponse) -> Date? {
-        if let retryAfter = response.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) {
-            return Date(timeIntervalSinceNow: retryAfter)
+    /// GitHub's minimum wait when it names no time: one minute.
+    static let defaultWait: TimeInterval = 60
+
+    /// When to try again, following GitHub's documentation: `retry-after`
+    /// (seconds) when present; otherwise `x-ratelimit-reset` (epoch seconds),
+    /// but only when `x-ratelimit-remaining` is 0, since GitHub sends that
+    /// header on every response and it is the primary window's reset;
+    /// otherwise one minute from `now`.
+    private static func resetDate(_ response: HTTPURLResponse?, now: Date) -> Date {
+        if let retryAfter = response?.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) {
+            return now.addingTimeInterval(retryAfter)
         }
-        if let reset = response.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init) {
+        if response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0",
+           let reset = response?.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init) {
             return Date(timeIntervalSince1970: reset)
         }
-        return nil
+        return now.addingTimeInterval(defaultWait)
     }
 
-    /// Decodes a response body. `response` supplies the rate-limit reset
-    /// time for a GraphQL `RATE_LIMITED` error.
-    static func decode(_ data: Data, response: HTTPURLResponse? = nil) throws(GitHubError) -> SearchResults {
+    /// Decodes a response body. `response` and `now` supply the rate-limit
+    /// reset time when the body reports a rate limit.
+    static func decode(_ data: Data, response: HTTPURLResponse? = nil, now: Date = Date()) throws(GitHubError) -> SearchResults {
         let envelope: ResponseEnvelope
         do {
             let decoder = JSONDecoder()
@@ -141,9 +160,15 @@ struct GitHubClient: Sendable {
 
         let errors = envelope.errors ?? []
         if errors.contains(where: { $0.type == "RATE_LIMITED" }) {
-            throw .rateLimited(resetAt: response.flatMap(resetDate))
+            throw .rateLimited(resetAt: resetDate(response, now: now))
         }
         guard let search = envelope.data?.search else {
+            // GitHub documents that a secondary limit can answer HTTP 200
+            // with a message about it, in `errors` or at the top level.
+            let messages = errors.map(\.message) + [envelope.message].compactMap { $0 }
+            if messages.contains(where: { $0.localizedCaseInsensitiveContains("rate limit") }) {
+                throw .rateLimited(resetAt: resetDate(response, now: now))
+            }
             if !errors.isEmpty {
                 throw .graphQL(messages: errors.map(\.message))
             }
@@ -193,6 +218,8 @@ private struct RequestBody: Encodable {
 private struct ResponseEnvelope: Decodable {
     let data: ResponseData?
     let errors: [GraphQLErrorPayload]?
+    /// Set instead of `data` and `errors` on a REST-style error body.
+    let message: String?
 }
 
 private struct MessagePayload: Decodable {
