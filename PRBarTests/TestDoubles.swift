@@ -1,6 +1,18 @@
 import Foundation
 @testable import PRBar
 
+extension LiveServices {
+    /// Fakes for every service a `.live` `AppModel` reaches, so no test
+    /// reaches SMAppService, UNUserNotificationCenter or the app's defaults.
+    static func fakes(
+        defaults: TestDefaults,
+        loginItem: any LoginItemService = InertLoginItem(),
+        center: any UserNotificationCenter = FakeNotificationCenter()
+    ) -> LiveServices {
+        LiveServices(loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults)
+    }
+}
+
 /// A client with a scripted result per section. With `isGated`, each fetch
 /// waits until it is released, and ignores cancellation while it waits, like
 /// a request that hangs. Records every call and the token it was made for.

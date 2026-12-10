@@ -40,6 +40,15 @@ enum LaunchMode: Equatable {
     }
 }
 
+/// The system services a `.live` launch reaches. There are no default
+/// values: `PRBarApp` passes the real ones, and anything else that builds an
+/// `AppModel` (tests) has to name what it passes.
+struct LiveServices {
+    let loginItem: any LoginItemService
+    let notificationCenter: any UserNotificationCenter
+    let defaults: UserDefaults
+}
+
 /// The objects the app's scene shares, built once at launch.
 @MainActor
 final class AppModel {
@@ -47,9 +56,14 @@ final class AppModel {
     let tokenStore: any TokenStore
     let store: PullRequestStore
     let settings: SettingsViewModel
+    let notifications: NotificationsModel
 
-    /// `liveLoginItem` is what a `.live` launch uses; tests pass a fake.
-    init(mode: LaunchMode, liveLoginItem: any LoginItemService = MainAppLoginItem()) {
+    /// Where non-live launches keep the notifications setting, apart from
+    /// the app's own defaults.
+    static let nonLiveDefaultsSuite = "dev.kylejs.prbar.nonlive"
+
+    /// `live` is what a `.live` launch uses; other modes ignore it.
+    init(mode: LaunchMode, live: LiveServices) {
         self.mode = mode
         let tokenStore: any TokenStore
         let makeClient: @Sendable (String) -> any PullRequestFetching
@@ -66,12 +80,22 @@ final class AppModel {
             makeClient = { _ in DebugFakeClient(reviewCount: reviewCount) }
         #endif
         }
-        let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient)
+        // Only a live launch reaches UNUserNotificationCenter or the app's
+        // own defaults; every other mode is inert.
+        let notifications = mode == .live
+            ? NotificationsModel(center: live.notificationCenter, defaults: live.defaults)
+            : NotificationsModel(center: InertNotificationCenter(), defaults: UserDefaults(suiteName: Self.nonLiveDefaultsSuite)!)
+        let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
         self.tokenStore = tokenStore
         self.store = store
+        self.notifications = notifications
         // Only a live launch reaches SMAppService; every other mode is inert.
-        let loginItem: any LoginItemService = mode == .live ? liveLoginItem : InertLoginItem()
-        self.settings = SettingsViewModel(store: tokenStore, launchAtLogin: LaunchAtLoginModel(service: loginItem)) {
+        let loginItem: any LoginItemService = mode == .live ? live.loginItem : InertLoginItem()
+        self.settings = SettingsViewModel(
+            store: tokenStore,
+            launchAtLogin: LaunchAtLoginModel(service: loginItem),
+            notifications: notifications
+        ) {
             Task { await store.tokenDidChange() }
         }
     }
@@ -79,9 +103,11 @@ final class AppModel {
     /// Whether launching loads pull requests and starts the timer.
     var loadsAtLaunch: Bool { mode != .testHost }
 
-    /// Loads the sections for the menu bar count and starts the refresh timer.
+    /// Starts handling notification clicks, loads the sections for the menu
+    /// bar count and starts the refresh timer.
     func start() {
         guard loadsAtLaunch else { return }
+        notifications.activate()
         store.startTimer()
         Task { await store.refresh() }
     }

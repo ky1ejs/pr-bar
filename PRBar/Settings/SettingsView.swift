@@ -53,6 +53,17 @@ struct SettingsView: View {
                     .foregroundStyle(.red)
             }
 
+            Toggle("Notify about review requests and failed checks", isOn: Binding(
+                get: { model.notifications.isEnabled },
+                set: { model.notifications.setEnabled($0) }
+            ))
+            if model.notifications.isEnabled && model.notifications.isDenied {
+                Text(SettingsMessages.notificationsDenied)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Button("Save") { model.save() }
                     .disabled(!model.canSave)
@@ -61,6 +72,10 @@ struct SettingsView: View {
             }
         }
     }
+}
+
+enum SettingsMessages {
+    static let notificationsDenied = "Notifications for PR Bar are turned off in System Settings. Allow them under Notifications to get alerts."
 }
 
 #Preview {

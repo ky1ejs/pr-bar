@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 /// State and actions behind the settings view. Never shows the stored token.
@@ -20,6 +21,8 @@ final class SettingsViewModel {
 
     /// The "Launch at login" toggle's state.
     let launchAtLogin: LaunchAtLoginModel
+    /// The "Notifications" toggle's state.
+    let notifications: NotificationsModel
 
     @ObservationIgnored private let store: any TokenStore
     /// Called after a token is saved or removed.
@@ -28,10 +31,15 @@ final class SettingsViewModel {
     init(
         store: any TokenStore,
         launchAtLogin: LaunchAtLoginModel = LaunchAtLoginModel(),
+        notifications: NotificationsModel? = nil,
         onTokenChange: @escaping () -> Void = {}
     ) {
         self.store = store
         self.launchAtLogin = launchAtLogin
+        self.notifications = notifications ?? NotificationsModel(
+            center: InertNotificationCenter(),
+            defaults: UserDefaults(suiteName: AppModel.nonLiveDefaultsSuite)!
+        )
         self.onTokenChange = onTokenChange
     }
 
@@ -58,6 +66,7 @@ final class SettingsViewModel {
     @discardableResult
     func refresh() -> Result<String?, any Error> {
         launchAtLogin.refresh()
+        notifications.refreshAuthorization()
         let read = Result { try store.read() }
         switch read {
         case .success(let token):
@@ -71,10 +80,13 @@ final class SettingsViewModel {
     }
 
     /// Called each time the popover opens. While settings is showing, the
-    /// window is kept, so this is what re-reads the login item status after
-    /// the user came back from System Settings.
+    /// window is kept, so this is what re-reads the login item and
+    /// notification statuses after the user came back from System Settings.
     func popoverOpened(settingsShowing: Bool) {
-        if settingsShowing { launchAtLogin.refresh() }
+        if settingsShowing {
+            launchAtLogin.refresh()
+            notifications.refreshAuthorization()
+        }
     }
 
     func save() {

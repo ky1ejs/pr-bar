@@ -38,8 +38,10 @@ struct LaunchModeTests {
 
 @MainActor
 struct AppModelTests {
+    let testDefaults = TestDefaults("app")
+
     @Test func testHostUsesNoKeychainAndLoadsNothing() async {
-        let model = AppModel(mode: .testHost)
+        let model = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults))
         #expect(model.tokenStore is InMemoryTokenStore)
         #expect(!model.loadsAtLaunch)
         model.start()
@@ -51,14 +53,14 @@ struct AppModelTests {
 
     @Test func liveUsesTheKeychain() {
         // Built only, never started: creating it reads nothing, not even the login item status.
-        let model = AppModel(mode: .live)
+        let model = AppModel(mode: .live, live: .fakes(defaults: testDefaults))
         #expect(model.tokenStore is KeychainTokenStore)
         #expect(model.loadsAtLaunch)
     }
 
     #if DEBUG
     @Test func debugFakeDataShowsTheForcedCount() async {
-        let model = AppModel(mode: .debugFakeData(reviewCount: 4))
+        let model = AppModel(mode: .debugFakeData(reviewCount: 4), live: .fakes(defaults: testDefaults))
         #expect(model.tokenStore is InMemoryTokenStore)
         await model.store.refresh()
         #expect(model.store.reviewRequestedCount == 4)
@@ -66,7 +68,7 @@ struct AppModelTests {
     #endif
 
     @Test func savingTokenInSettingsReloadsTheStore() async throws {
-        let model = AppModel(mode: .testHost)
+        let model = AppModel(mode: .testHost, live: .fakes(defaults: testDefaults))
         await model.store.refresh()
         #expect(model.store.tokenState == .missing)
 

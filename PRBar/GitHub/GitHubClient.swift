@@ -209,7 +209,8 @@ struct GitHubClient: Sendable {
         // A result GitHub couldn't read is a null node; compactMap drops it.
         return SearchResults(
             pullRequests: search.nodes.compactMap { $0?.pullRequest },
-            partialErrors: errors.map { PartialError(type: $0.type, message: $0.message) }
+            partialErrors: errors.map { PartialError(type: $0.type, message: $0.message) },
+            nodeCount: search.nodes.count
         )
     }
 
