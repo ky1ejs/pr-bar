@@ -203,9 +203,18 @@ struct PopoverHostedSizeTests {
         )
         _ = failedModel.refresh()
         failedModel.signIn.start()
-        for _ in 0..<50 {
+        for _ in 0..<100 {
             if case .failed = failedModel.signIn.phase { break }
             try? await Task.sleep(for: .milliseconds(20))
+        }
+        // The measurements below mean nothing unless each state was reached.
+        guard case .waiting = waitingModel.signIn.phase else {
+            Issue.record("waiting model never reached .waiting: \(waitingModel.signIn.phase)")
+            return
+        }
+        guard case .failed = failedModel.signIn.phase else {
+            Issue.record("failed model never reached .failed: \(failedModel.signIn.phase)")
+            return
         }
 
         for (name, model) in [("signed out", idle), ("signed in", signedIn), ("waiting for code", waitingModel), ("sign-in failed", failedModel)] {
