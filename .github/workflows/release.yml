@@ -48,7 +48,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       skip: ${{ steps.check.outputs.skip }}
-      state: ${{ steps.check.outputs.state }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,40 +74,44 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ github.sha }}
         run: |
-          tag="v${VERSION}"
-          asset="PRBar-${tag}.zip"
+          # check_release: the one copy of the release rules. `decide` and the publish
+          # step each carry this block byte for byte (a test compares them). It reads a
+          # fresh release listing and tag lookup and sets releases, state, tag_sha and
+          # action: skip (nothing to publish) or go.
+          check_release() {
+            tag="v${VERSION}"
+            asset="PRBar-${tag}.zip"
+            releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
+            state=$(jq -r --arg tag "$tag" --arg asset "$asset" '
+              [.[] | select(.tag_name == $tag and .draft == false)]
+              | if length == 0 then "none"
+                elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")) then "complete"
+                else "incomplete" end' <<<"$releases")
+            tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
+            echo "release state: ${state}; tag commit: ${tag_sha:-none}"
+            action=go
+            if [ "$state" = complete ]; then
+              echo "::notice::${tag} is already released with ${asset}. Nothing to do."
+              action=skip
+            elif [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
+              # An existing tag means "already released". Nothing here creates a tag
+              # without a complete release, so a person must have deleted the release
+              # and left the tag. Don't publish; tell them.
+              case "$state" in
+                none) found="has no release (it was probably deleted)" ;;
+                *) found="has a release without ${asset}" ;;
+              esac
+              echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
+              action=skip
+            fi
+          }
 
-          # Published releases. This job's read-only token can't see drafts;
-          # the release job looks for leftover drafts itself, just before it
-          # publishes.
-          releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
-          state=$(jq -r --arg tag "$tag" --arg asset "$asset" '
-            [.[] | select(.tag_name == $tag and .draft == false)]
-            | if length == 0 then "none"
-              elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")) then "complete"
-              else "incomplete" end' <<<"$releases")
-          tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
-          echo "release state: ${state}; tag commit: ${tag_sha:-none}"
-
-          if [ "$state" = complete ]; then
-            echo "::notice::${tag} is already released with ${asset}. Nothing to do."
+          check_release
+          if [ "$action" = skip ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
-            # An existing tag means "already released". Nothing here creates a
-            # tag without a complete release, so a person must have deleted
-            # the release and left the tag. Don't publish; tell them.
-            case "$state" in
-              none) found="has no release (it was probably deleted)" ;;
-              *) found="has a release without ${asset}" ;;
-            esac
-            echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "state=${state}" >> "$GITHUB_OUTPUT"
 
   release:
     needs: decide
@@ -400,18 +403,55 @@ jobs:
           echo "zip=${zip}" >> "$GITHUB_OUTPUT"
 
       - name: Publish release
+        # Works out the release state again from a fresh listing: a re-run of
+        # failed jobs keeps `decide`'s outputs from the first attempt, which
+        # may be stale by now. Nothing here reads a state from `decide`.
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.sha }}
-          STATE: ${{ needs.decide.outputs.state }}
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
-          tag="v${VERSION}"
+          # check_release: the one copy of the release rules. `decide` and the publish
+          # step each carry this block byte for byte (a test compares them). It reads a
+          # fresh release listing and tag lookup and sets releases, state, tag_sha and
+          # action: skip (nothing to publish) or go.
+          check_release() {
+            tag="v${VERSION}"
+            asset="PRBar-${tag}.zip"
+            releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
+            state=$(jq -r --arg tag "$tag" --arg asset "$asset" '
+              [.[] | select(.tag_name == $tag and .draft == false)]
+              | if length == 0 then "none"
+                elif any(.[]; any(.assets[]; .name == $asset and .state == "uploaded")) then "complete"
+                else "incomplete" end' <<<"$releases")
+            tag_sha=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | awk 'END { print $1 }')
+            echo "release state: ${state}; tag commit: ${tag_sha:-none}"
+            action=go
+            if [ "$state" = complete ]; then
+              echo "::notice::${tag} is already released with ${asset}. Nothing to do."
+              action=skip
+            elif [ -n "$tag_sha" ] && [ "$tag_sha" != "$COMMIT" ]; then
+              # An existing tag means "already released". Nothing here creates a tag
+              # without a complete release, so a person must have deleted the release
+              # and left the tag. Don't publish; tell them.
+              case "$state" in
+                none) found="has no release (it was probably deleted)" ;;
+                *) found="has a release without ${asset}" ;;
+              esac
+              echo "::warning title=${tag} not published::Tag ${tag} exists at ${tag_sha}, not at this commit (${COMMIT}), and ${found}. Nothing was published. If ${tag} should have a release, a person must fix it: bump MARKETING_VERSION in project.yml and merge, or delete the tag ${tag} and then run this workflow again from main."
+              action=skip
+            fi
+          }
 
           # Only reached after build, tests, signing, notarization, stapling
-          # and every check passed. A leftover draft comes from an earlier run
-          # that died while uploading; delete it first.
-          releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" | jq -s 'add // []')
+          # and every check passed.
+          check_release
+          if [ "$action" = skip ]; then
+            exit 0
+          fi
+
+          # A leftover draft comes from an earlier run that died while
+          # uploading; delete it first. This job's token can see drafts.
           drafts=$(jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == true) | .id] | join(" ")' <<<"$releases")
           echo "draft ids: ${drafts:-none}"
           for id in $drafts; do
@@ -419,8 +459,9 @@ jobs:
             gh api -X DELETE "repos/${GH_REPO}/releases/${id}"
           done
 
-          if [ "$STATE" = incomplete ]; then
-            # Published release that lacks the zip: finish it.
+          if [ "$state" = incomplete ]; then
+            # Published release that lacks the zip, tagged at this commit:
+            # finish it.
             gh release upload "$tag" "$ZIP" --clobber
           else
             # gh uploads the zip to a draft and publishes it, creating the
