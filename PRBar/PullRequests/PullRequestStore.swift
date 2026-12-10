@@ -5,7 +5,8 @@ import Observation
 /// popover and the menu bar count.
 ///
 /// Only one refresh runs at a time: a refresh asked for while one is running
-/// waits for that one instead of starting another.
+/// waits for that one instead of starting another. A token change is the
+/// exception: it cancels the running load and starts a new one at once.
 @MainActor
 @Observable
 final class PullRequestStore {
@@ -38,7 +39,9 @@ final class PullRequestStore {
     /// The token read last; nil until read. Never logged or shown.
     @ObservationIgnored private var token: String?
     @ObservationIgnored private var inFlight: Task<Void, Never>?
-    @ObservationIgnored private var reloadRequested = false
+    /// Set by a manual refresh: the next load may read the Keychain again
+    /// after a failed read.
+    @ObservationIgnored private var retryTokenRead = false
     /// Bumped when the token changes, so a load started with the old token
     /// throws away what it fetched.
     @ObservationIgnored private var generation = 0
@@ -72,24 +75,12 @@ final class PullRequestStore {
 
     // MARK: - Refreshing
 
-    /// Loads both sections. Returns when the load, or the one already
-    /// running, has finished.
+    /// A manual refresh: loads both sections. Returns when the load, or the
+    /// one already running, has finished. After a failed Keychain read this
+    /// reads the Keychain again, which the timer and popover opens don't.
     func refresh() async {
-        if let inFlight {
-            await inFlight.value
-            return
-        }
-        let task = Task {
-            repeat {
-                reloadRequested = false
-                await loadOnce()
-            } while reloadRequested
-            inFlight = nil
-            isRefreshing = false
-        }
-        inFlight = task
-        isRefreshing = true
-        await task.value
+        retryTokenRead = true
+        await load()
     }
 
     /// Call when the popover opens. Skips the refresh if one started
@@ -98,21 +89,46 @@ final class PullRequestStore {
         if let lastRefreshStart, now().timeIntervalSince(lastRefreshStart) < Self.popoverRefreshThrottle {
             return
         }
+        await load()
+    }
+
+    /// Call when Settings opens. After a failed Keychain read, reads the
+    /// Keychain again and reloads; otherwise does nothing.
+    func settingsOpened() async {
+        guard tokenState == .unreadable else { return }
         await refresh()
     }
 
-    /// Call after the token is saved or removed. Forgets the old token and
-    /// reloads: with a new token the sections load again, and with none they
-    /// are cleared.
+    /// Call after the token is saved or removed. Cancels the load running
+    /// with the old token, forgets that token and reloads at once: with a
+    /// new token the sections load again, and with none they are cleared.
     func tokenDidChange() async {
         generation += 1
+        inFlight?.cancel()
+        inFlight = nil
         token = nil
         tokenState = .unknown
         states = [:]
-        if inFlight != nil {
-            reloadRequested = true
-        }
         await refresh()
+    }
+
+    /// Starts a load unless one is running, then waits for it. If a token
+    /// change replaces the load, waits for the new one too.
+    private func load() async {
+        if inFlight == nil {
+            let generation = self.generation
+            inFlight = Task {
+                await loadOnce(generation: generation)
+                // A token change replaced this load and owns the state now.
+                guard generation == self.generation else { return }
+                inFlight = nil
+                isRefreshing = false
+            }
+            isRefreshing = true
+        }
+        while let task = inFlight {
+            await task.value
+        }
     }
 
     /// Refreshes every `refreshInterval` until `stopTimer()`.
@@ -124,7 +140,7 @@ final class PullRequestStore {
             while !Task.isCancelled {
                 do { try await sleep(interval) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                await self.refresh()
+                await self.load()
             }
         }
     }
@@ -134,11 +150,18 @@ final class PullRequestStore {
         timer = nil
     }
 
-    private func loadOnce() async {
+    /// One load of both sections for the token of `generation`. Does
+    /// nothing, and changes no state, once a token change has replaced it.
+    private func loadOnce(generation: Int) async {
+        guard isCurrent(generation) else { return }
         lastRefreshStart = now()
-        let generation = self.generation
+        let retryTokenRead = self.retryTokenRead
+        self.retryTokenRead = false
 
         if token == nil {
+            // After a failed read, only a manual refresh, Settings opening
+            // or a token change reads the Keychain again.
+            if tokenState == .unreadable && !retryTokenRead { return }
             do {
                 token = try tokenStore.read()
             } catch {
@@ -163,8 +186,9 @@ final class PullRequestStore {
         async let second = Self.load(Self.sections[1], with: client)
         let results = await [first, second]
 
-        // The token changed while loading: these results are stale.
-        guard generation == self.generation else { return }
+        // The token changed while loading: these results, and their errors,
+        // are stale.
+        guard isCurrent(generation) else { return }
 
         for (section, result) in zip(Self.sections, results) {
             var state = self.state(for: section)
@@ -177,6 +201,10 @@ final class PullRequestStore {
             }
             states[section.id] = state
         }
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == self.generation && !Task.isCancelled
     }
 
     private nonisolated static func load(

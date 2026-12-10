@@ -2,17 +2,22 @@ import Foundation
 @testable import PRBar
 
 /// A client with a scripted result per section. With `isGated`, each fetch
-/// waits until `release()`. Records every call and the token it was made for.
+/// waits until it is released, and ignores cancellation while it waits, like
+/// a request that hangs. Records every call and the token it was made for.
 final class FakeClient: PullRequestFetching, @unchecked Sendable {
     private let lock = NSLock()
     private var responses: [PullRequestSection.ID: Result<SearchResults, GitHubError>] = [:]
     private var _calls: [PullRequestSection.ID] = []
+    private var _cancelledCount = 0
     private var _active = 0
     private var _maxActive = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let waitingCounter = Counter()
     private var _isGated = false
 
     var calls: [PullRequestSection.ID] { lock.withLock { _calls } }
+    /// How many fetches had been cancelled by the time they finished.
+    var cancelledCount: Int { lock.withLock { _cancelledCount } }
     /// The most fetches that were running at once.
     var maxActive: Int { lock.withLock { _maxActive } }
     var waitingCount: Int { lock.withLock { waiters.count } }
@@ -30,6 +35,11 @@ final class FakeClient: PullRequestFetching, @unchecked Sendable {
         respond(section, with: .success(SearchResults(pullRequests: pullRequests)))
     }
 
+    /// Returns once `count` fetches are waiting to be released.
+    func waitUntilWaiting(_ count: Int) async {
+        await waitingCounter.waitUntil(count)
+    }
+
     /// Lets every waiting fetch finish.
     func release() {
         let waiting = lock.withLock {
@@ -37,6 +47,18 @@ final class FakeClient: PullRequestFetching, @unchecked Sendable {
             waiters = []
             return waiting
         }
+        waitingCounter.set(0)
+        waiting.forEach { $0.resume() }
+    }
+
+    /// Lets the `count` fetches that started waiting last finish.
+    func releaseNewest(_ count: Int) {
+        let (waiting, remaining) = lock.withLock {
+            let waiting = waiters.suffix(count)
+            waiters.removeLast(waiting.count)
+            return (waiting, waiters.count)
+        }
+        waitingCounter.set(remaining)
         waiting.forEach { $0.resume() }
     }
 
@@ -49,10 +71,16 @@ final class FakeClient: PullRequestFetching, @unchecked Sendable {
         }
         if gated {
             await withCheckedContinuation { continuation in
-                lock.withLock { waiters.append(continuation) }
+                let count = lock.withLock {
+                    waiters.append(continuation)
+                    return waiters.count
+                }
+                waitingCounter.set(count)
             }
         }
+        let cancelled = Task.isCancelled
         let response = lock.withLock {
+            if cancelled { _cancelledCount += 1 }
             _active -= 1
             return responses[section.id] ?? .success(SearchResults(pullRequests: []))
         }
@@ -90,15 +118,24 @@ final class ManualClock: @unchecked Sendable {
         set { lock.withLock { _now = newValue } }
     }
 
+    private let sleeperCounter = Counter()
+
     var requested: [Duration] { lock.withLock { _requested } }
     var sleeperCount: Int { lock.withLock { sleepers.count } }
 
+    /// Returns once `count` sleeps are waiting to be fired.
+    func waitUntilSleeping(_ count: Int) async {
+        await sleeperCounter.waitUntil(count)
+    }
+
     func sleep(_ duration: Duration) async throws {
         try await withCheckedThrowingContinuation { continuation in
-            lock.withLock {
+            let count = lock.withLock {
                 _requested.append(duration)
                 sleepers.append(continuation)
+                return sleepers.count
             }
+            sleeperCounter.set(count)
         }
     }
 
@@ -109,7 +146,44 @@ final class ManualClock: @unchecked Sendable {
             sleepers = []
             return waiting
         }
+        sleeperCounter.set(0)
         waiting.forEach { $0.resume() }
+    }
+}
+
+/// A count that tasks can wait on, without polling: `waitUntil(n)` returns
+/// as soon as the count equals `n`, or at once if it already does. A waiter
+/// whose task is cancelled returns too, so a test that fails can't hang.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    private var waiters: [UUID: (target: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+
+    func set(_ newValue: Int) {
+        let ready = lock.withLock {
+            value = newValue
+            let ready = waiters.filter { $0.value.target == newValue }
+            ready.keys.forEach { waiters[$0] = nil }
+            return ready.values.map(\.continuation)
+        }
+        ready.forEach { $0.resume() }
+    }
+
+    func waitUntil(_ target: Int) async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let done = lock.withLock {
+                    if value == target || Task.isCancelled { return true }
+                    waiters[id] = (target, continuation)
+                    return false
+                }
+                if done { continuation.resume() }
+            }
+        } onCancel: {
+            let waiter = lock.withLock { waiters.removeValue(forKey: id) }
+            waiter?.continuation.resume()
+        }
     }
 }
 

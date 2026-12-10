@@ -34,6 +34,7 @@ struct PopoverView: View {
     private func openSettings() {
         settings.refresh()
         showingSettings = true
+        Task { await store.settingsOpened() }
     }
 
     private var content: some View {
