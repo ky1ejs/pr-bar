@@ -12,13 +12,16 @@ To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI bui
 
 ## Install a release
 
-Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.1.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. From v0.1.1, releases are signed with a Developer ID certificate and notarized by Apple.
+Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is the disk image, `PRBar-v<version>.dmg`. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. From v0.1.1, releases are signed with a Developer ID certificate and notarized by Apple; the disk image is signed and notarized too. Older releases, made before disk images were added, have only the zip.
 
-A release is made for every merge to `main` that changes the app (anything under `PRBar/`, or `project.yml`), with the patch number raised automatically: the release workflow builds and tests the app, signs it with the Developer ID certificate, has Apple notarize it, then tags and publishes it. `AGENTS.md` has the details under Releasing.
+A release is made for every merge to `main` that changes the app (anything under `PRBar/`, or `project.yml`), with the patch number raised automatically: the release workflow builds and tests the app, signs it with the Developer ID certificate, has Apple notarize it and the disk image, then tags and publishes it. `AGENTS.md` has the details under Releasing.
 
-1. Download the zip from the releases page and unzip it (Safari may do this for you).
-2. Move `PRBar.app` to your Applications folder.
-3. Open `PRBar.app`. macOS may ask you to confirm that you want to open an app downloaded from the internet; click Open.
+1. Download `PRBar-v<version>.dmg` from the releases page.
+2. Open it. A window opens with PR Bar on the left and a shortcut to your Applications folder on the right.
+3. Drag PR Bar onto Applications. Then eject the disk image: click the eject button next to "PR Bar" in Finder's sidebar.
+4. Open PR Bar from your Applications folder. macOS may ask you to confirm that you want to open an app downloaded from the internet; click Open.
+
+Each release also has `PRBar-v<version>.zip`, which holds `PRBar.app` at the top level; it is the archive in-app updates download, and you can unzip it and move `PRBar.app` to Applications instead.
 
 PR Bar's icon appears in the menu bar. Click it, click the gear icon, and sign in (see [Sign in with GitHub](#sign-in-with-github)).
 
