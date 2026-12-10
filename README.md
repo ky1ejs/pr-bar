@@ -14,7 +14,7 @@ To build it: Xcode and [xcodegen](https://github.com/yonaskolb/XcodeGen). CI bui
 
 Releases are built by CI and listed at <https://github.com/ky1ejs/pr-bar/releases/latest>. The download is `PRBar-v<version>.zip`, for example `PRBar-v0.1.1.zip`. It holds `PRBar.app` at the top level. The app is a universal binary (Apple silicon and Intel) and needs macOS 14 or later. From v0.1.1, releases are signed with a Developer ID certificate and notarized by Apple.
 
-A release is made when a change that bumps the version in `project.yml` is merged to `main`: the release workflow builds and tests the app, signs it with the Developer ID certificate, has Apple notarize it, then tags and publishes it. `AGENTS.md` has the details under Releasing.
+A release is made for every merge to `main` that changes the app (anything under `PRBar/`, or `project.yml`), with the patch number raised automatically: the release workflow builds and tests the app, signs it with the Developer ID certificate, has Apple notarize it, then tags and publishes it. `AGENTS.md` has the details under Releasing.
 
 1. Download the zip from the releases page and unzip it (Safari may do this for you).
 2. Move `PRBar.app` to your Applications folder.
