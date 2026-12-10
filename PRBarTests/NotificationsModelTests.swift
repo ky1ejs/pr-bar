@@ -49,21 +49,28 @@ final class FakeNotificationCenter: UserNotificationCenter, @unchecked Sendable 
     }
 }
 
-/// A defaults suite apart from the app's, emptied when a test starts and
-/// ends, so tests never write the app's real defaults. A suite that uses it
-/// runs its tests one at a time, and each suite uses its own name.
+/// A defaults suite apart from the app's, so tests never write the app's real
+/// defaults. Its name is an absolute path, which makes the preferences system
+/// keep it in a new folder in the user's temporary directory instead of in
+/// `~/Library/Preferences`. `removePersistentDomain(forName:)` alone empties a
+/// suite but leaves its file behind, so when the test ends the suite is
+/// emptied and its folder deleted.
 final class TestDefaults {
     let name: String
     let defaults: UserDefaults
+    let folder: URL
 
     init(_ name: String) {
-        self.name = "dev.kylejs.prbar.tests.\(name)"
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dev.kylejs.prbar.tests.\(name).\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        self.name = folder.appendingPathComponent("defaults").path
         defaults = UserDefaults(suiteName: self.name)!
-        defaults.removePersistentDomain(forName: self.name)
     }
 
     deinit {
         defaults.removePersistentDomain(forName: name)
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
@@ -106,6 +113,15 @@ struct NotificationsModelTests {
         let model = makeModel()
         #expect(center.touches == 0)
         #expect(model.authorization == nil)
+    }
+
+    @Test func testDefaultsAreKeptInTheirOwnFolder() {
+        let model = makeModel()
+        model.setEnabled(false)
+        testDefaults.defaults.synchronize()
+        let file = testDefaults.folder.appendingPathComponent("defaults.plist")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(testDefaults.name.hasPrefix(FileManager.default.temporaryDirectory.path))
     }
 
     // MARK: - Posting
