@@ -61,6 +61,28 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            Divider()
+
+            updates
+        }
+    }
+
+    /// Sparkle's update controls and the running version.
+    @ViewBuilder
+    private var updates: some View {
+        Toggle("Automatically check for updates", isOn: Binding(
+            get: { model.updates.automaticallyChecks },
+            set: { model.updates.setAutomaticallyChecks($0) }
+        ))
+        HStack {
+            Text(model.updates.version.displayText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Spacer()
+            Button("Check for Updates…") { model.updates.checkForUpdates() }
+                .disabled(!model.updates.canCheckForUpdates)
         }
     }
 

@@ -48,6 +48,9 @@ final class SettingsViewModel {
     /// "Sign in with GitHub". Owned here, so a pending sign-in outlives the
     /// settings view.
     let signIn: SignInModel
+    /// "Check for Updates…", "Automatically check for updates" and the
+    /// running version.
+    let updates: UpdatesModel
     /// How the stored token was added; nil when none is known to be stored.
     private(set) var tokenSource: TokenSource?
 
@@ -61,6 +64,7 @@ final class SettingsViewModel {
         launchAtLogin: LaunchAtLoginModel = LaunchAtLoginModel(),
         notifications: NotificationsModel? = nil,
         signIn: SignInModel = SignInModel(),
+        updates: UpdatesModel = UpdatesModel(),
         defaults: UserDefaults? = nil,
         onTokenChange: @escaping () -> Void = {}
     ) {
@@ -73,6 +77,7 @@ final class SettingsViewModel {
             defaults: defaults
         )
         self.signIn = signIn
+        self.updates = updates
         self.onTokenChange = onTokenChange
         signIn.onGrant = { [weak self] grant in
             try self?.saveGrant(grant)
@@ -103,6 +108,7 @@ final class SettingsViewModel {
     func refresh() -> Result<String?, any Error> {
         launchAtLogin.refresh()
         notifications.refreshAuthorization()
+        updates.refresh()
         let read = Result { try store.read() }
         switch read {
         case .success(let token):
@@ -124,6 +130,7 @@ final class SettingsViewModel {
         if settingsShowing {
             launchAtLogin.refresh()
             notifications.refreshAuthorization()
+            updates.refresh()
         }
     }
 
