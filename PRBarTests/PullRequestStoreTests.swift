@@ -79,6 +79,65 @@ struct PullRequestStoreTests {
 
     // MARK: - Errors
 
+    @Test func rejectedTokenNeedsANewOneAndStaysSoWhileReloading() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        #expect(store.needsNewToken)
+
+        // The banner stays up while the next load runs.
+        client.isGated = true
+        let refresh = Task { await store.refresh() }
+        await client.waitUntilWaiting(2)
+        #expect(store.state(for: .authored).phase == .loading)
+        #expect(store.needsNewToken)
+        client.release()
+        await refresh.value
+        #expect(store.needsNewToken)
+    }
+
+    @Test func oneRejectedSectionNeedsANewToken() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: [makePullRequest(id: "r1")])
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        #expect(store.needsNewToken)
+    }
+
+    @Test func otherErrorsDoNotNeedANewToken() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.transport("offline")))
+        client.respond(.authored, with: .failure(.httpStatus(502)))
+        await store.refresh()
+        #expect(!store.needsNewToken)
+    }
+
+    @Test func acceptedTokenClearsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        client.respond(.reviewRequested, with: [makePullRequest(id: "r1")])
+        client.respond(.authored, with: [makePullRequest(id: "a1")])
+        await store.refresh()
+        #expect(!store.needsNewToken)
+    }
+
+    @Test func aNewTokenClearsTheRejection() async throws {
+        let tokenStore = InMemoryTokenStore(token: "ghp_old")
+        let store = makeStore(tokenStore: tokenStore)
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        #expect(store.needsNewToken)
+
+        try tokenStore.delete()
+        await store.tokenDidChange()
+        #expect(!store.needsNewToken)
+    }
+
+
     @Test(arguments: [
         (GitHubError.unauthorized, LoadError.unauthorized),
         (.rateLimited(resetAt: nil), .rateLimited(resetAt: nil)),

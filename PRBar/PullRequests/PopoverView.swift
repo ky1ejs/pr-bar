@@ -44,6 +44,13 @@ struct PopoverView: View {
         Task { await store.settingsOpened(tokenRead: tokenRead) }
     }
 
+    /// Shows settings with a new sign-in running, whose code the user
+    /// enters on GitHub.
+    private func signInAgain() {
+        openSettings()
+        settings.signInAgain()
+    }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 0) {
@@ -107,12 +114,15 @@ struct PopoverView: View {
         case .unknown, .present:
             SizedScrollView(chrome: chromeHeight) {
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(PullRequestStore.sections) { section in
-                        SectionView(
-                            section: section,
-                            state: store.state(for: section),
+                    if store.needsNewToken {
+                        TokenRejectedBanner(
+                            source: settings.storedTokenSource,
+                            signInAgain: signInAgain,
                             openSettings: openSettings
                         )
+                    }
+                    ForEach(PullRequestStore.sections) { section in
+                        SectionView(section: section, state: store.state(for: section))
                     }
                 }
                 .padding()
@@ -137,10 +147,37 @@ private struct MessageView: View {
     }
 }
 
+/// One banner for both sections when GitHub rejected the token.
+private struct TokenRejectedBanner: View {
+    let source: TokenSource
+    let signInAgain: () -> Void
+    let openSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(source.isSignIn ? PopoverMessages.signInExpired : PopoverMessages.pastedTokenRejected)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+            if source.isSignIn {
+                Button("Sign in again", action: signInAgain)
+                    .buttonStyle(.borderedProminent)
+            } else {
+                Button("Open Settings", action: openSettings)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 private struct SectionView: View {
     let section: PullRequestSection
     let state: SectionState
-    let openSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -156,15 +193,13 @@ private struct SectionView: View {
                 }
             }
 
-            if case .failed(let error) = state.phase {
+            // A rejected token is explained once, by the banner above the
+            // sections.
+            if case .failed(let error) = state.phase, error != .unauthorized {
                 if state.results == nil {
                     note(PopoverMessages.error(error), systemImage: "exclamationmark.triangle")
                 } else {
                     note(PopoverMessages.refreshFailed(error), systemImage: "exclamationmark.triangle")
-                }
-                if error == .unauthorized {
-                    Button("Open Settings", action: openSettings)
-                        .controlSize(.small)
                 }
             }
 

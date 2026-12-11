@@ -14,11 +14,13 @@ extension LiveServices {
         deviceFlow: any DeviceFlowing = FakeDeviceFlow(),
         urlOpener: any URLOpener = FakeURLOpener(),
         pasteboard: any PasteboardWriter = FakePasteboard(),
+        logSaver: any LogFileSaving = InertLogSaver(),
         makeUpdater: @escaping @MainActor () -> any AppUpdater = { FakeUpdater() }
     ) -> LiveServices {
         LiveServices(
             tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults,
-            deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard, makeUpdater: makeUpdater
+            deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard,
+            logSaver: logSaver, makeUpdater: makeUpdater
         )
     }
 }

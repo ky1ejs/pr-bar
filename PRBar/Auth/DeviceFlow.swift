@@ -24,7 +24,7 @@ import Foundation
 /// `URLSession` request ends at once on cancellation).
 ///
 /// It sends only the client ID, the scope, the device code and the grant
-/// type; no client secret. It logs nothing, and its descriptions and errors
+/// type; no client secret. Its log messages, its descriptions and its errors
 /// never include the access token, the device code or the user code.
 struct DeviceFlow: Sendable {
     static let deviceCodeURL = URL(string: "https://github.com/login/device/code")!
@@ -71,6 +71,7 @@ struct DeviceFlow: Sendable {
             ("client_id", clientID),
             ("scope", scope),
         ])
+        Log.auth.notice("Asking GitHub for a sign-in code")
 
         let data: Data
         let response: HTTPURLResponse
@@ -78,10 +79,12 @@ struct DeviceFlow: Sendable {
             (data, response) = try await transport.send(request)
         } catch {
             if Task.isCancelled { throw .cancelled }
+            Log.auth.error("Sign-in code request got no response: \(Log.kind(of: error), privacy: .public)")
             throw .transport(error.localizedDescription)
         }
         if Task.isCancelled { throw .cancelled }
         let received = now()
+        Log.auth.notice("Sign-in code request answered HTTP \(response.statusCode, privacy: .public)")
 
         let isSuccess = (200..<300).contains(response.statusCode)
         if let code = Self.errorCode(in: data) {
@@ -160,6 +163,7 @@ struct DeviceFlow: Sendable {
 
             switch try Self.pollOutcome(data, response: response) {
             case .granted(let grant):
+                Log.auth.notice("GitHub granted a token: \(grant.logSummary, privacy: .public)")
                 return grant
             case .pending, .retry:
                 continue
@@ -386,6 +390,9 @@ struct AccessGrant: Sendable, Equatable {
 
     /// Whether GitHub granted the scope the app asks for (`OAuthApp.scope`).
     var grantsRequestedScope: Bool { grants(OAuthApp.scope) }
+
+    /// Safe to log: the scopes, never the token.
+    var logSummary: String { "scopes: \(scopes.joined(separator: ","))" }
 
     static func parseScopes(_ scope: String?) -> [String] {
         (scope ?? "")

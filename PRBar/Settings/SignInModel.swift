@@ -92,6 +92,11 @@ final class SignInModel {
             } catch {
                 guard generation == self.generation else { return }
                 running = nil
+                if error == .cancelled {
+                    Log.auth.notice("Sign-in cancelled")
+                } else {
+                    Log.auth.error("Sign-in failed: \(error.logKind, privacy: .public)")
+                }
                 phase = error == .cancelled ? .idle : .failed(message: error.localizedDescription)
             }
         }

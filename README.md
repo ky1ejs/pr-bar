@@ -52,9 +52,13 @@ Click the menu bar item, then the gear icon. Under "GitHub account", click Sign 
 
 The code expires, and settings shows the time left ("Code expires in 14:05"). Cancel stops the sign-in. Closing the popover does not: the sign-in keeps waiting, and it finishes even while the popover is closed. Open settings again to see the code. Saving a pasted token, or removing the token, cancels a pending sign-in.
 
-If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code.
+If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code, or Cancel to close the message. Cancelling while signing in again leaves the current token in use.
 
-When it works, settings says "Signed in with GitHub", with a Sign out button.
+When it works, settings says "Signed in with GitHub", with Sign in again and Sign out buttons.
+
+**Signing in again.** Sign in again starts a new sign-in while the current token stays in use. Its token replaces the old one only once GitHub grants it, so cancelling leaves you signed in. The popover offers the same button when GitHub rejects the token (see [Messages](#messages)). While a sign-in is already waiting for its code, the button shows that sign-in instead of starting another.
+
+**Why GitHub rejects a token.** PR Bar signs in with an OAuth App. Its tokens never expire and have no refresh token, so nothing can renew one: GitHub revokes one only when it goes unused for a year, when you or the app's owner revoke it, when it is pushed to a public repository, or when an eleventh token for the same app and scope pushes out the oldest or least recently used one. A rejected token needs Sign in again. Your GitHub security log (Settings, Security log) shows an `oauth_authorization.destroy` entry when GitHub revoked it, and PR Bar's log (see [Logs](#logs)) shows when it signed in and when GitHub first answered 401.
 
 **Scope.** PR Bar asks for the `repo` scope, so that pull requests in private repositories are included. `repo` grants read and write access, because GitHub has no read-only scope for private repositories. PR Bar only reads. If GitHub grants less than `repo`, settings says "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
 
@@ -132,7 +136,7 @@ If a refresh fails, the last loaded list stays on screen with a note above it. T
 ### Messages
 
 - No token: "Sign in with GitHub in Settings to see your pull requests."
-- Token rejected (HTTP 401): says GitHub rejected the token, which may have expired or been revoked, and offers Open Settings.
+- Token rejected (HTTP 401): one banner above both sections. After a sign-in it says "GitHub no longer accepts PR Bar's sign-in. Sign in again to keep your pull requests up to date." with a Sign in again button, which opens settings and starts a new sign-in. For a pasted token it says GitHub rejected your personal access token and offers Open Settings.
 - Rate limit: says the limit was reached and when to try again. The time comes from GitHub's `retry-after` or `x-ratelimit-reset` header, or is one minute later when GitHub gives none.
 - No connection: "Can't reach GitHub. Check your internet connection."
 - Any other error: "Couldn't load pull requests." with a short description. The description never contains the token.
@@ -168,11 +172,19 @@ The "Launch at login" switch in settings registers PR Bar as a login item with `
 
 Click the gear in the popover. Settings has:
 
-- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
+- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign in again and Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
 - The launch at login switch.
 - The notifications switch.
+- Automatic update checks, Check for Updates… and the running version.
+- Export Logs… (see [Logs](#logs)).
 
 Click Done to go back to the lists.
+
+### Logs
+
+PR Bar writes what it does to macOS's unified log, under the subsystem `dev.kylejs.prbar`: signing in, saving and removing the token, and each load, with counts, HTTP status codes and error kinds. It never logs a token or a sign-in code. Pull request titles, repository names and messages from GitHub are left out or marked private. Console shows a private value as `<private>`, and Export Logs… replaces every value not marked public with `<private>` before it writes the file.
+
+To send a log with a bug report, click Export Logs… in settings and choose where to save it. The file holds the last 24 hours, back to when PR Bar last launched: an app can read only its own process's log. It starts with the version, the macOS version and when it was exported. To see messages from before PR Bar last launched, run `log show --last 3d --predicate 'subsystem == "dev.kylejs.prbar"'` in Terminal; macOS usually keeps them for a few days. You can also read the log live in Console, or with `log stream --predicate 'subsystem == "dev.kylejs.prbar"' --level info`.
 
 ### Where the token is stored
 

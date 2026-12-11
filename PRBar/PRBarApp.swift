@@ -18,6 +18,7 @@ struct PRBarApp: App {
             deviceFlow: DeviceFlow(),
             urlOpener: WorkspaceURLOpener(),
             pasteboard: GeneralPasteboard(),
+            logSaver: SavePanelLogSaver(),
             makeUpdater: { SparkleUpdater() }
         )
         let model = AppModel(mode: LaunchMode.detect(), live: live)

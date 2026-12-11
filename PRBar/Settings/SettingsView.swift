@@ -84,13 +84,31 @@ struct SettingsView: View {
             Button("Check for Updates…") { model.updates.checkForUpdates() }
                 .disabled(!model.updates.canCheckForUpdates)
         }
+        HStack {
+            Text(SettingsMessages.exportLogs)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("Export Logs…") { model.logExport.export() }
+        }
+        if let message = model.logExport.message {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(model.logExport.failed ? .red : .secondary)
+        }
     }
 
     @ViewBuilder
     private var account: some View {
         switch model.status {
         case .stored:
-            signedIn
+            // "Sign in again" runs here while a token is still stored.
+            if model.signIn.phase == .idle {
+                signedIn
+            } else {
+                SignInView(model: model.signIn)
+            }
         case .notStored:
             SignInView(model: model.signIn)
         case .unknown:
@@ -115,12 +133,18 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Button(source.isSignIn ? "Sign out" : "Remove token", role: .destructive) { model.remove() }
+        HStack {
+            if source.isSignIn {
+                Button("Sign in again") { model.signInAgain() }
+            }
+            Button(source.isSignIn ? "Sign out" : "Remove token", role: .destructive) { model.remove() }
+        }
     }
 }
 
-/// "Sign in with GitHub" while no token is stored: the button, the code
-/// while GitHub waits for the user, or why the last sign-in failed.
+/// "Sign in with GitHub" while no token is stored, or "Sign in again" while
+/// one is: the button, the code while GitHub waits for the user, or why the
+/// last sign-in failed.
 private struct SignInView: View {
     let model: SignInModel
 
@@ -144,7 +168,10 @@ private struct SignInView: View {
             Text(message)
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Start again") { model.start() }
+            HStack {
+                Button("Start again") { model.start() }
+                Button("Cancel") { model.cancel() }
+            }
         }
     }
 
@@ -186,6 +213,7 @@ enum SettingsMessages {
     static let pastedTokenStored = "Using a personal access token"
     static let missingRepoScope = "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
     static let useTokenInstead = "Use a personal access token instead"
+    static let exportLogs = "Save the last day of PR Bar's log to send with a bug report. It never holds tokens, pull request titles or repository names."
     static let notificationsDenied = "Notifications for PR Bar are turned off in System Settings. Allow them under Notifications to get alerts."
 }
 

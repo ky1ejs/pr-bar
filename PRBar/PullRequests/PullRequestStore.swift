@@ -27,6 +27,9 @@ final class PullRequestStore {
 
     private(set) var tokenState: TokenState = .unknown
     private(set) var states: [PullRequestSection.ID: SectionState] = [:]
+    /// Whether GitHub answered the last finished load for this token with
+    /// 401. Kept while the next load runs, so the banner doesn't flicker.
+    private(set) var tokenRejected = false
     /// True while a refresh runs.
     private(set) var isRefreshing = false
 
@@ -77,6 +80,10 @@ final class PullRequestStore {
         states[section.id] ?? SectionState()
     }
 
+    /// Whether GitHub rejected the token: the popover shows one banner
+    /// asking for a new sign-in or token.
+    var needsNewToken: Bool { tokenState == .present && tokenRejected }
+
     /// The number of pull requests waiting on the user's review, from the
     /// last successful load; nil before one or without a token.
     var reviewRequestedCount: Int? {
@@ -117,6 +124,7 @@ final class PullRequestStore {
                 token = nil
                 tokenState = .missing
                 states = [:]
+                tokenRejected = false
                 observer?.resetBaseline()
                 return
             }
@@ -138,6 +146,7 @@ final class PullRequestStore {
         token = nil
         tokenState = .unknown
         states = [:]
+        tokenRejected = false
         observer?.resetBaseline()
         await refresh()
     }
@@ -196,6 +205,7 @@ final class PullRequestStore {
             do {
                 token = try tokenStore.read()
             } catch {
+                Log.auth.error("Couldn't read the token from the Keychain: \(Log.kind(of: error), privacy: .public)")
                 tokenState = .unreadable
                 return
             }
@@ -204,6 +214,7 @@ final class PullRequestStore {
             self.token = nil
             tokenState = .missing
             states = [:]
+            tokenRejected = false
             observer?.resetBaseline()
             return
         }
@@ -221,6 +232,7 @@ final class PullRequestStore {
         // The token changed while loading: these results, and their errors,
         // are stale.
         guard isCurrent(generation) else { return }
+        Self.log(results)
 
         var loaded: [PullRequestSection.ID: SearchResults] = [:]
         for (section, result) in zip(Self.sections, results) {
@@ -236,8 +248,30 @@ final class PullRequestStore {
             }
             states[section.id] = state
         }
+        let rejected = results.contains { result in
+            if case .failure(.unauthorized) = result { return true }
+            return false
+        }
+        if rejected && !tokenRejected {
+            Log.auth.error("GitHub rejected the token (HTTP 401)")
+        } else if !rejected && tokenRejected {
+            Log.auth.notice("GitHub accepts the token again")
+        }
+        tokenRejected = rejected
         // Only sections that loaded, from a load still current.
         observer?.pullRequestsLoaded(loaded)
+    }
+
+    /// Counts and error kinds only: never titles or repositories.
+    private static func log(_ results: [Result<SearchResults, GitHubError>]) {
+        for (section, result) in zip(sections, results) {
+            switch result {
+            case .success(let results):
+                Log.load.notice("\(section.id, privacy: .public): \(results.pullRequests.count, privacy: .public) pull requests, \(results.partialErrors.count, privacy: .public) partial errors")
+            case .failure(let error):
+                Log.load.error("\(section.id, privacy: .public) failed: \(error.logKind, privacy: .public)")
+            }
+        }
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
