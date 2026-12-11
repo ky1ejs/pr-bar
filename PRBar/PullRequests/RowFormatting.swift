@@ -75,6 +75,11 @@ struct PullRequestRowModel: Equatable, Identifiable {
 enum PopoverMessages {
     static let noToken = "Sign in with GitHub in Settings to see your pull requests."
     static let tokenUnreadable = "Couldn't read the GitHub token from the Keychain."
+    /// The banner when GitHub rejected a token from "Sign in with GitHub"
+    /// and it couldn't be renewed.
+    static let signInExpired = "GitHub no longer accepts PR Bar's sign-in. Sign in again to keep your pull requests up to date."
+    /// The banner when GitHub rejected a pasted token.
+    static let pastedTokenRejected = "GitHub rejected your personal access token. It may have expired or been revoked; replace it in Settings."
 
     static func empty(_ section: PullRequestSection) -> String {
         section == .reviewRequested

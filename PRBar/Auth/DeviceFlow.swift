@@ -23,13 +23,14 @@ import Foundation
 /// honours it; a request in flight ends when the transport returns (a
 /// `URLSession` request ends at once on cancellation).
 ///
-/// It sends only the client ID, the scope, the device code and the grant
-/// type; no client secret. It logs nothing, and its descriptions and errors
-/// never include the access token, the device code or the user code.
+/// It sends only the client ID, the scope, the device code, the refresh
+/// token and the grant type; no client secret. Its log messages, its
+/// descriptions and its errors never include a token or a code.
 struct DeviceFlow: Sendable {
     static let deviceCodeURL = URL(string: "https://github.com/login/device/code")!
     static let accessTokenURL = URL(string: "https://github.com/login/oauth/access_token")!
     static let deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+    static let refreshGrantType = "refresh_token"
 
     /// GitHub's `slow_down` adds this to the interval when its response
     /// names no new one.
@@ -41,7 +42,7 @@ struct DeviceFlow: Sendable {
     static let defaultInterval: Duration = .seconds(5)
 
     private let clientID: String
-    private let scope: String
+    private let scope: String?
     private let transport: any HTTPTransport
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -50,7 +51,7 @@ struct DeviceFlow: Sendable {
     /// expiry, `sleep` waits between polls. Tests pass a manual clock.
     init(
         clientID: String = OAuthApp.clientID,
-        scope: String = OAuthApp.scope,
+        scope: String? = OAuthApp.scope,
         transport: any HTTPTransport = URLSession.shared,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -67,10 +68,10 @@ struct DeviceFlow: Sendable {
     /// Asks GitHub for a device code and a user code. Any failure ends the
     /// flow: there is nothing to retry yet.
     func requestCode() async throws(DeviceFlowError) -> DeviceAuthorization {
-        let request = Self.formRequest(Self.deviceCodeURL, [
-            ("client_id", clientID),
-            ("scope", scope),
-        ])
+        var fields = [("client_id", clientID)]
+        if let scope { fields.append(("scope", scope)) }
+        let request = Self.formRequest(Self.deviceCodeURL, fields)
+        Log.auth.notice("Asking GitHub for a sign-in code")
 
         let data: Data
         let response: HTTPURLResponse
@@ -78,10 +79,12 @@ struct DeviceFlow: Sendable {
             (data, response) = try await transport.send(request)
         } catch {
             if Task.isCancelled { throw .cancelled }
+            Log.auth.error("Sign-in code request got no response: \(Log.kind(of: error), privacy: .public)")
             throw .transport(error.localizedDescription)
         }
         if Task.isCancelled { throw .cancelled }
         let received = now()
+        Log.auth.notice("Sign-in code request answered HTTP \(response.statusCode, privacy: .public)")
 
         let isSuccess = (200..<300).contains(response.statusCode)
         if let code = Self.errorCode(in: data) {
@@ -158,8 +161,9 @@ struct DeviceFlow: Sendable {
             }
             if Task.isCancelled { throw .cancelled }
 
-            switch try Self.pollOutcome(data, response: response) {
+            switch try Self.pollOutcome(data, response: response, now: now()) {
             case .granted(let grant):
+                Log.auth.notice("GitHub granted a token: \(grant.logSummary, privacy: .public)")
                 return grant
             case .pending, .retry:
                 continue
@@ -185,7 +189,7 @@ struct DeviceFlow: Sendable {
     /// `error` field; a non-2xx response with an `error` field is read the
     /// same way. A 5xx or 429 with no `error` field is transient; any other
     /// non-2xx status with none ends the flow.
-    static func pollOutcome(_ data: Data, response: HTTPURLResponse) throws(DeviceFlowError) -> PollOutcome {
+    static func pollOutcome(_ data: Data, response: HTTPURLResponse, now: Date = Date()) throws(DeviceFlowError) -> PollOutcome {
         if let code = errorCode(in: data) {
             switch code {
             case "authorization_pending":
@@ -194,6 +198,7 @@ struct DeviceFlow: Sendable {
                 let interval = (try? JSONDecoder().decode(SlowDownResponse.self, from: data))?.interval
                 return .slowDown(interval: interval.flatMap { $0 > 0 ? $0 : nil })
             default:
+                Log.auth.error("Sign-in ended with GitHub error \(code, privacy: .public)")
                 throw finalError(code) ?? .unexpectedError(code: code)
             }
         }
@@ -207,7 +212,59 @@ struct DeviceFlow: Sendable {
         } catch {
             throw .decoding(describe(error, in: "token response"))
         }
-        return .granted(AccessGrant(accessToken: body.accessToken, scopes: AccessGrant.parseScopes(body.scope)))
+        return .granted(body.grant(receivedAt: now))
+    }
+
+    // MARK: - Refreshing a token
+
+    /// Trades a refresh token for a new access token and a new refresh
+    /// token, as GitHub documents in "Refreshing user access tokens":
+    /// https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens
+    ///
+    /// Only a GitHub App's tokens have a refresh token. A token from the
+    /// device flow needs no client secret. Once GitHub answers, the refresh
+    /// token and the old access token stop working, so the caller must keep
+    /// the new ones.
+    ///
+    /// Throws `.unavailable` when GitHub couldn't be reached or answered
+    /// with a server error, 429 or something unreadable: trying again later
+    /// may work. Throws `.rejected` when GitHub refuses the refresh token
+    /// (an OAuth `error` in the body, or another status that isn't a
+    /// success): signing in again is the only fix.
+    func refresh(refreshToken: String) async throws(TokenRefreshError) -> AccessGrant {
+        let request = Self.formRequest(Self.accessTokenURL, [
+            ("client_id", clientID),
+            ("grant_type", Self.refreshGrantType),
+            ("refresh_token", refreshToken),
+        ])
+
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            if Task.isCancelled { throw .cancelled }
+            Log.auth.error("Token refresh got no response: \(Log.kind(of: error), privacy: .public)")
+            throw .unavailable("no response")
+        }
+        let received = now()
+        let status = response.statusCode
+        Log.auth.notice("Token refresh answered HTTP \(status, privacy: .public)")
+
+        // A server error says nothing about the refresh token, whatever its
+        // body holds, so it is never a reason to give the token up.
+        if (500..<600).contains(status) || status == 429 { throw .unavailable("HTTP \(status)") }
+        if let code = Self.errorCode(in: data) {
+            Log.auth.error("GitHub refused the refresh token: \(code, privacy: .public)")
+            throw .rejected(code: code)
+        }
+        guard (200..<300).contains(status) else { throw .rejected(code: "HTTP \(status)") }
+        do {
+            let body = try JSONDecoder().decode(TokenResponse.self, from: data)
+            return body.grant(receivedAt: received)
+        } catch {
+            throw .unavailable(Self.describe(error, in: "refresh response"))
+        }
     }
 
     /// The error that ends the flow for a GitHub error code, or nil for a
@@ -369,15 +426,38 @@ extension DeviceAuthorization: CustomStringConvertible, CustomDebugStringConvert
     }
 }
 
-/// The token GitHub granted, and the scopes it was granted with.
+/// The token GitHub granted, the scopes it was granted with, and, for a
+/// GitHub App's token, its refresh token and when each expires.
 ///
-/// Its descriptions show the scopes, never the token.
+/// Its descriptions show the scopes and expiry times, never a token.
 struct AccessGrant: Sendable, Equatable {
-    /// The OAuth access token. Hand it to the token store and nowhere else.
+    /// The access token. Hand it to the token store and nowhere else.
     let accessToken: String
     /// The scopes GitHub granted, from the response's comma-separated
-    /// `scope`. The user may have granted less than was asked for.
+    /// `scope`. The user may have granted less than was asked for. A GitHub
+    /// App's token has none: its access comes from the app's permissions.
     let scopes: [String]
+    /// The refresh token, which only a GitHub App's token has.
+    let refreshToken: String?
+    /// When the access token expires: `expires_in` after GitHub answered.
+    let expiresAt: Date?
+    /// When the refresh token expires: `refresh_token_expires_in` after
+    /// GitHub answered.
+    let refreshTokenExpiresAt: Date?
+
+    init(
+        accessToken: String,
+        scopes: [String],
+        refreshToken: String? = nil,
+        expiresAt: Date? = nil,
+        refreshTokenExpiresAt: Date? = nil
+    ) {
+        self.accessToken = accessToken
+        self.scopes = scopes
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.refreshTokenExpiresAt = refreshTokenExpiresAt
+    }
 
     /// Whether GitHub granted `scope` itself.
     func grants(_ scope: String) -> Bool {
@@ -385,7 +465,17 @@ struct AccessGrant: Sendable, Equatable {
     }
 
     /// Whether GitHub granted the scope the app asks for (`OAuthApp.scope`).
-    var grantsRequestedScope: Bool { grants(OAuthApp.scope) }
+    /// Always true for a GitHub App's token, which has no scopes: a refresh
+    /// token, or no scope asked for, says the token is one.
+    var grantsRequestedScope: Bool {
+        guard let scope = OAuthApp.scope, refreshToken == nil else { return true }
+        return grants(scope)
+    }
+
+    /// Safe to log: whether it renews, its scopes and its expiry times.
+    var logSummary: String {
+        "renewable: \(refreshToken != nil), scopes: \(scopes.joined(separator: ",")), expires: \(expiresAt.map { "\($0)" } ?? "never")"
+    }
 
     static func parseScopes(_ scope: String?) -> [String] {
         (scope ?? "")
@@ -396,9 +486,16 @@ struct AccessGrant: Sendable, Equatable {
 }
 
 extension AccessGrant: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String { "AccessGrant(scopes: \(scopes))" }
+    var description: String { "AccessGrant(\(logSummary))" }
     var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: ["scopes": scopes]) }
+    var customMirror: Mirror {
+        Mirror(self, children: [
+            "scopes": scopes,
+            "isRenewable": refreshToken != nil,
+            "expiresAt": expiresAt as Any,
+            "refreshTokenExpiresAt": refreshTokenExpiresAt as Any,
+        ])
+    }
 }
 
 // MARK: - Wire format
@@ -422,10 +519,35 @@ private struct DeviceCodeResponse: Decodable {
 private struct TokenResponse: Decodable {
     let accessToken: String
     let scope: String?
+    let refreshToken: String?
+    /// Seconds from the response until the access token expires.
+    let expiresIn: Int?
+    /// Seconds from the response until the refresh token expires.
+    let refreshTokenExpiresIn: Int?
 
     private enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
         case scope
+        case refreshToken = "refresh_token"
+        case expiresIn = "expires_in"
+        case refreshTokenExpiresIn = "refresh_token_expires_in"
+    }
+
+    /// The grant, with expiry times counted from `receivedAt`. An empty
+    /// refresh token counts as none, and an expiry that isn't positive as
+    /// unknown.
+    func grant(receivedAt: Date) -> AccessGrant {
+        func after(_ seconds: Int?) -> Date? {
+            seconds.flatMap { $0 > 0 ? receivedAt.addingTimeInterval(TimeInterval($0)) : nil }
+        }
+        let refresh = refreshToken.flatMap { $0.isEmpty ? nil : $0 }
+        return AccessGrant(
+            accessToken: accessToken,
+            scopes: AccessGrant.parseScopes(scope),
+            refreshToken: refresh,
+            expiresAt: after(expiresIn),
+            refreshTokenExpiresAt: refresh == nil ? nil : after(refreshTokenExpiresIn)
+        )
     }
 }
 

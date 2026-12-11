@@ -7,6 +7,9 @@ import Observation
 /// Only one refresh runs at a time: a refresh asked for while one is running
 /// waits for that one instead of starting another. A token change is the
 /// exception: it cancels the running load and starts a new one at once.
+///
+/// With a `renewer`, a token that expires soon is renewed before a load,
+/// and a load GitHub answers with 401 renews the token and tries once more.
 @MainActor
 @Observable
 final class PullRequestStore {
@@ -38,8 +41,10 @@ final class PullRequestStore {
     /// Told about each load that finishes for the current token, and about
     /// token changes. The notifications model, in the app.
     @ObservationIgnored private let observer: (any PullRequestLoadObserving)?
+    /// Renews the token; nil leaves the stored token as it is.
+    @ObservationIgnored private let renewer: (any TokenRenewing)?
 
-    /// The token read last; nil until read. Never logged or shown.
+    /// The access token read last; nil until read. Never logged or shown.
     @ObservationIgnored private var token: String?
     @ObservationIgnored private var inFlight: Task<Void, Never>?
     /// Callers waiting for the running load. A token change hands them to
@@ -63,7 +68,8 @@ final class PullRequestStore {
         refreshInterval: Duration = PullRequestStore.defaultRefreshInterval,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping @Sendable () -> Date = { Date() },
-        observer: (any PullRequestLoadObserving)? = nil
+        observer: (any PullRequestLoadObserving)? = nil,
+        renewer: (any TokenRenewing)? = nil
     ) {
         self.tokenStore = tokenStore
         self.makeClient = makeClient
@@ -71,10 +77,18 @@ final class PullRequestStore {
         self.sleep = sleep
         self.now = now
         self.observer = observer
+        self.renewer = renewer
     }
 
     func state(for section: PullRequestSection) -> SectionState {
         states[section.id] ?? SectionState()
+    }
+
+    /// Whether GitHub rejected the token and it couldn't be renewed: the
+    /// popover shows one banner asking for a new sign-in or token.
+    var needsNewToken: Bool {
+        guard tokenState == .present else { return false }
+        return states.values.contains { $0.phase == .failed(.unauthorized) }
     }
 
     /// The number of pull requests waiting on the user's review, from the
@@ -120,7 +134,7 @@ final class PullRequestStore {
                 observer?.resetBaseline()
                 return
             }
-            token = read
+            token = Credential(stored: read).accessToken
             await load()
         }
     }
@@ -194,13 +208,14 @@ final class PullRequestStore {
             // or a token change reads the Keychain again.
             if tokenState == .unreadable && !retryTokenRead { return }
             do {
-                token = try tokenStore.read()
+                token = try tokenStore.read().map { Credential(stored: $0).accessToken }
             } catch {
+                Log.auth.error("Couldn't read the token from the Keychain: \(Log.kind(of: error), privacy: .public)")
                 tokenState = .unreadable
                 return
             }
         }
-        guard let token, !token.isEmpty else {
+        guard var token, !token.isEmpty else {
             self.token = nil
             tokenState = .missing
             states = [:]
@@ -213,14 +228,37 @@ final class PullRequestStore {
             states[section.id, default: SectionState()].phase = .loading
         }
 
-        let client = makeClient(token)
-        async let first = Self.load(Self.sections[0], with: client)
-        async let second = Self.load(Self.sections[1], with: client)
-        let results = await [first, second]
+        if let renewer, let renewed = await renewer.tokenForLoad(current: token) {
+            guard isCurrent(generation) else { return }
+            token = renewed
+            self.token = renewed
+        }
 
+        var results = await fetchAll(with: token)
         // The token changed while loading: these results, and their errors,
         // are stale.
         guard isCurrent(generation) else { return }
+
+        if let renewer, results.contains(where: Self.isUnauthorized) {
+            let outcome = await renewer.renew(rejected: token)
+            guard isCurrent(generation) else { return }
+            switch outcome {
+            case .renewed(let renewed) where renewed != token:
+                token = renewed
+                self.token = renewed
+                results = await fetchAll(with: token)
+                guard isCurrent(generation) else { return }
+            case .unavailable:
+                // The token may still renew once GitHub can be reached, so
+                // this isn't yet a reason to sign in again.
+                results = results.map { result -> Result<SearchResults, GitHubError> in
+                    Self.isUnauthorized(result) ? .failure(.transport("Couldn't renew the token.")) : result
+                }
+            case .renewed, .notRenewable, .rejected:
+                break
+            }
+        }
+        Self.log(results)
 
         var loaded: [PullRequestSection.ID: SearchResults] = [:]
         for (section, result) in zip(Self.sections, results) {
@@ -238,6 +276,31 @@ final class PullRequestStore {
         }
         // Only sections that loaded, from a load still current.
         observer?.pullRequestsLoaded(loaded)
+    }
+
+    /// Both sections, at the same time, with `token`.
+    private func fetchAll(with token: String) async -> [Result<SearchResults, GitHubError>] {
+        let client = makeClient(token)
+        async let first = Self.load(Self.sections[0], with: client)
+        async let second = Self.load(Self.sections[1], with: client)
+        return await [first, second]
+    }
+
+    private nonisolated static func isUnauthorized(_ result: Result<SearchResults, GitHubError>) -> Bool {
+        if case .failure(.unauthorized) = result { return true }
+        return false
+    }
+
+    /// Counts and error kinds only: never titles or repositories.
+    private static func log(_ results: [Result<SearchResults, GitHubError>]) {
+        for (section, result) in zip(sections, results) {
+            switch result {
+            case .success(let results):
+                Log.load.notice("\(section.id, privacy: .public): \(results.pullRequests.count, privacy: .public) pull requests, \(results.partialErrors.count, privacy: .public) partial errors")
+            case .failure(let error):
+                Log.load.error("\(section.id, privacy: .public) failed: \(error.logKind, privacy: .public)")
+            }
+        }
     }
 
     private func isCurrent(_ generation: Int) -> Bool {

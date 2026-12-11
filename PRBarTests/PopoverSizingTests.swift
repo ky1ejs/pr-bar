@@ -176,6 +176,20 @@ struct PopoverHostedSizeTests {
         #expect(measured.height < 350)
     }
 
+    @Test func rejectedTokenBannerIsWithinTheLimits() async {
+        let defaults = TestDefaults("sizing-token-rejected")
+        let client = FakeClient()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        let store = PullRequestStore(tokenStore: InMemoryTokenStore(token: "ghp_test"), makeClient: { _ in client })
+        await store.refresh()
+        #expect(store.needsNewToken)
+        let measured = await size(PopoverView(store: store, settings: settingsModel(defaults)))
+        print("popover size: token rejected: \(Int(measured.width)) x \(Int(measured.height))")
+        #expect(measured.height >= PopoverSizing.minHeight)
+        #expect(measured.height <= PopoverSizing.maxHeight)
+    }
+
     @Test func settingsFitsWithoutClippingInEachSignInState() async {
         // Settings is shown by PopoverView inside a SizedScrollView with no
         // header or footer; this builds the same thing, at its width.

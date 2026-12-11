@@ -53,6 +53,10 @@ struct LiveServices {
     let deviceFlow: any DeviceFlowing
     let urlOpener: any URLOpener
     let pasteboard: any PasteboardWriter
+    /// Trades a refresh token for new tokens: GitHub, through `DeviceFlow`.
+    let tokenRefresher: any TokenRefreshing
+    /// Asks where to save an exported log, and saves it.
+    let logSaver: any LogFileSaving
     /// Builds Sparkle's updater. Called only for a `.live` launch, so no
     /// other mode ever creates it.
     let makeUpdater: @MainActor () -> any AppUpdater
@@ -95,7 +99,16 @@ final class AppModel {
         let notifications = mode == .live
             ? NotificationsModel(center: live.notificationCenter, defaults: defaults)
             : NotificationsModel(center: InertNotificationCenter(), defaults: defaults)
-        let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
+        // Only a live launch renews tokens, which reaches GitHub.
+        let renewer: (any TokenRenewing)? = mode == .live
+            ? TokenRenewer(store: tokenStore, refresher: live.tokenRefresher)
+            : nil
+        let store = PullRequestStore(
+            tokenStore: tokenStore,
+            makeClient: makeClient,
+            observer: notifications,
+            renewer: renewer
+        )
         self.tokenStore = tokenStore
         self.store = store
         self.notifications = notifications
@@ -109,15 +122,21 @@ final class AppModel {
         // Only a live launch creates Sparkle's updater; every other mode is
         // inert.
         let updater: any AppUpdater = mode == .live ? live.makeUpdater() : InertUpdater()
+        // Only a live launch shows a save panel.
+        let logExport = LogExportModel(saver: mode == .live ? live.logSaver : InertLogSaver())
         self.settings = SettingsViewModel(
             store: tokenStore,
             launchAtLogin: LaunchAtLoginModel(service: loginItem),
             notifications: notifications,
             signIn: signIn,
             updates: UpdatesModel(updater: updater),
+            logExport: logExport,
             defaults: defaults
         ) {
-            Task { await store.tokenDidChange() }
+            Task {
+                await renewer?.reset()
+                await store.tokenDidChange()
+            }
         }
     }
 

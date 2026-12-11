@@ -4,7 +4,8 @@ import Observation
 /// How the stored token was added. Kept in the injected `UserDefaults`,
 /// which never hold the token itself.
 enum TokenSource: String, Equatable {
-    /// "Sign in with GitHub", which granted the `repo` scope.
+    /// "Sign in with GitHub", which granted the `repo` scope (or, with a
+    /// GitHub App, the app's permissions).
     case signIn
     /// "Sign in with GitHub", where GitHub granted less than `repo`, so
     /// private repositories may be missing.
@@ -51,6 +52,8 @@ final class SettingsViewModel {
     /// "Check for Updates…", "Automatically check for updates" and the
     /// running version.
     let updates: UpdatesModel
+    /// "Export Logs…".
+    let logExport: LogExportModel
     /// How the stored token was added; nil when none is known to be stored.
     private(set) var tokenSource: TokenSource?
 
@@ -65,6 +68,7 @@ final class SettingsViewModel {
         notifications: NotificationsModel? = nil,
         signIn: SignInModel = SignInModel(),
         updates: UpdatesModel = UpdatesModel(),
+        logExport: LogExportModel = LogExportModel(),
         defaults: UserDefaults? = nil,
         onTokenChange: @escaping () -> Void = {}
     ) {
@@ -78,10 +82,22 @@ final class SettingsViewModel {
         )
         self.signIn = signIn
         self.updates = updates
+        self.logExport = logExport
         self.onTokenChange = onTokenChange
         signIn.onGrant = { [weak self] grant in
             try self?.saveGrant(grant)
         }
+    }
+
+    /// How the stored token was added, read from defaults alone, so the
+    /// popover can word its banner without reading the Keychain.
+    var storedTokenSource: TokenSource { TokenSource.read(from: defaults) }
+
+    /// "Sign in again": a new sign-in whose token replaces the stored one
+    /// once GitHub grants it. The stored token stays until then.
+    func signInAgain() {
+        Log.auth.notice("Signing in again")
+        signIn.start()
     }
 
     /// Whether a token is known to be stored.
@@ -142,8 +158,10 @@ final class SettingsViewModel {
             try store.save(trimmedInput)
             signIn.cancel()
             input = ""
+            Log.auth.notice("Saved a pasted token")
             tokenStored(from: .pasted)
         } catch {
+            Log.auth.error("Couldn't save a pasted token: \(Log.kind(of: error), privacy: .public)")
             errorMessage = "Couldn't save the token to the Keychain."
         }
     }
@@ -158,16 +176,25 @@ final class SettingsViewModel {
             status = .notStored
             tokenSource = nil
             errorMessage = nil
+            Log.auth.notice("Removed the token")
             onTokenChange()
         } catch {
+            Log.auth.error("Couldn't remove the token: \(Log.kind(of: error), privacy: .public)")
             errorMessage = "Couldn't remove the token from the Keychain."
         }
     }
 
     /// Saves a token from "Sign in with GitHub" the way a pasted one is
-    /// saved. Throws when the Keychain refuses it.
+    /// saved, with its refresh token when GitHub sent one. Throws when the
+    /// Keychain refuses it.
     private func saveGrant(_ grant: AccessGrant) throws {
-        try store.save(grant.accessToken)
+        do {
+            try store.save(Credential(grant: grant).stored)
+        } catch {
+            Log.auth.error("Couldn't save the signed-in token: \(Log.kind(of: error), privacy: .public)")
+            throw error
+        }
+        Log.auth.notice("Signed in: \(grant.logSummary, privacy: .public)")
         tokenStored(from: grant.grantsRequestedScope ? .signIn : .signInWithoutRepo)
     }
 

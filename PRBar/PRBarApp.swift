@@ -10,14 +10,17 @@ struct PRBarApp: App {
         // The only place the real services are built. Creating them reads
         // nothing; a non-live mode never uses them, and never calls
         // makeUpdater, so Sparkle is never created in a test process.
+        let deviceFlow = DeviceFlow()
         let live = LiveServices(
             tokenStore: KeychainTokenStore(),
             loginItem: MainAppLoginItem(),
             notificationCenter: SystemNotificationCenter(),
             defaults: .standard,
-            deviceFlow: DeviceFlow(),
+            deviceFlow: deviceFlow,
             urlOpener: WorkspaceURLOpener(),
             pasteboard: GeneralPasteboard(),
+            tokenRefresher: deviceFlow,
+            logSaver: SavePanelLogSaver(),
             makeUpdater: { SparkleUpdater() }
         )
         let model = AppModel(mode: LaunchMode.detect(), live: live)

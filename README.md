@@ -54,7 +54,13 @@ The code expires, and settings shows the time left ("Code expires in 14:05"). Ca
 
 If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code.
 
-When it works, settings says "Signed in with GitHub", with a Sign out button.
+When it works, settings says "Signed in with GitHub", with Sign in again and Sign out buttons.
+
+**Signing in again.** Sign in again starts a new sign-in while the current token stays in use. Its token replaces the old one only once GitHub grants it, so cancelling leaves you signed in. The popover offers the same button when GitHub rejects the token (see [Messages](#messages)).
+
+**Token renewal.** A token from a GitHub App sign-in expires after 8 hours and comes with a refresh token that lasts 6 months. PR Bar renews such a token by itself: 10 minutes before it expires, and at once if GitHub rejects it, then it loads again. Only one renewal runs at a time, and a refresh token GitHub refused is never sent again. If renewal fails because GitHub can't be reached, the popover says it can't reach GitHub and the next refresh tries again. If GitHub refuses the refresh token, or it is more than 6 months old, the popover asks you to sign in again.
+
+PR Bar signs in with an OAuth App today. Its tokens never expire and have no refresh token, so there is nothing to renew: GitHub revokes one only when it goes unused for a year, when you or the app's owner revoke it, when it is pushed to a public repository, or when an eleventh token for the same app and scope pushes out the oldest or least recently used one. A rejected OAuth App token needs Sign in again. See [Switching to a GitHub App](#switching-to-a-github-app) for what renewal needs.
 
 **Scope.** PR Bar asks for the `repo` scope, so that pull requests in private repositories are included. `repo` grants read and write access, because GitHub has no read-only scope for private repositories. PR Bar only reads. If GitHub grants less than `repo`, settings says "GitHub didn't grant access to private repositories, so pull requests in them may be missing. Sign out and sign in again to grant it."
 
@@ -63,6 +69,23 @@ When it works, settings says "Signed in with GitHub", with a Sign out button.
 If the organization requires SAML single sign-on, GitHub's documentation says you need an active SSO session when you authorize an OAuth app. If that organization's pull requests are missing and PR Bar's note mentions SAML (see [Partial results](#partial-results)), start a session at `https://github.com/orgs/ORGANIZATION-NAME/sso`, then sign out of PR Bar and sign in again. This was not tried with PR Bar.
 
 **Signing out.** Sign out removes the token from the Keychain on this Mac only. It does not revoke the token on GitHub. To revoke it, open GitHub, then Settings, Applications, Authorized OAuth Apps, and revoke PR Bar.
+
+### Switching to a GitHub App
+
+Token renewal works only with a GitHub App that has expiring user tokens. Registering one is the owner's step, on GitHub:
+
+1. On GitHub, open Settings, Developer settings, GitHub Apps, New GitHub App.
+2. Name it PR Bar and set the homepage URL to this repository. Leave the callback URL empty.
+3. Under "Identifying and authorizing users", keep "Expire user authorization tokens" ticked and tick "Enable Device Flow".
+4. Under Webhook, untick Active.
+5. Under Repository permissions, set Pull requests, Commit statuses and Checks to Read-only. Metadata is read-only already. Leave every other permission at No access.
+6. Under "Where can this GitHub App be installed?", choose "Any account" if you want it in organizations you don't own.
+7. Create the app, then install it (Install App) on your account and on each organization whose pull requests you want, for all repositories or the ones you choose.
+8. Copy its client ID. It starts with `Iv`.
+
+Then set `OAuthApp.clientID` in `PRBar/Auth/OAuthApp.swift` to that client ID and `OAuthApp.scope` to `nil`, and release. A token you already have keeps working, since it never expires. Click Sign in again to get a token that renews.
+
+The trade-off: a GitHub App reads only the repositories it is installed on, while the OAuth App reads every repository you can. A pull request in a repository without the app is missing from the lists. An organization owner may have to approve the installation. These permissions follow GitHub's documentation for the API calls PR Bar makes and were not tried with PR Bar.
 
 ### Use a personal access token instead
 
@@ -132,7 +155,7 @@ If a refresh fails, the last loaded list stays on screen with a note above it. T
 ### Messages
 
 - No token: "Sign in with GitHub in Settings to see your pull requests."
-- Token rejected (HTTP 401): says GitHub rejected the token, which may have expired or been revoked, and offers Open Settings.
+- Token rejected (HTTP 401), and PR Bar couldn't renew it: one banner above both sections. After a sign-in it says "GitHub no longer accepts PR Bar's sign-in. Sign in again to keep your pull requests up to date." with a Sign in again button, which opens settings and starts a new sign-in. For a pasted token it says GitHub rejected your personal access token and offers Open Settings.
 - Rate limit: says the limit was reached and when to try again. The time comes from GitHub's `retry-after` or `x-ratelimit-reset` header, or is one minute later when GitHub gives none.
 - No connection: "Can't reach GitHub. Check your internet connection."
 - Any other error: "Couldn't load pull requests." with a short description. The description never contains the token.
@@ -171,12 +194,20 @@ Click the gear in the popover. Settings has:
 - The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
 - The launch at login switch.
 - The notifications switch.
+- Automatic update checks, Check for Updates… and the running version.
+- Export Logs… (see [Logs](#logs)).
 
 Click Done to go back to the lists.
 
+### Logs
+
+PR Bar writes what it does to macOS's unified log, under the subsystem `dev.kylejs.prbar`: signing in, saving and renewing the token, and each load, with counts, HTTP status codes and error kinds. It never logs a token, a refresh token or a sign-in code. Pull request titles, repository names and messages from GitHub are left out or marked private, so macOS shows them as `<private>`.
+
+To send a log with a bug report, click Export Logs… in settings and choose where to save it. The file holds the last 24 hours, back to when PR Bar last launched: an app can read only its own process's log. It starts with the version, the macOS version and when it was exported. You can also read the log live in Console, or with `log stream --predicate 'subsystem == "dev.kylejs.prbar"' --level info`.
+
 ### Where the token is stored
 
-The token is stored in the macOS Keychain, as a generic password item with service `dev.kylejs.prbar` and account `github-token`. It is not written to `UserDefaults`, files or logs. It is sent only in the `Authorization` header of requests to `https://api.github.com/graphql`. The notifications setting is stored in `UserDefaults`.
+The token is stored in the macOS Keychain, as a generic password item with service `dev.kylejs.prbar` and account `github-token`. A token that renews is stored in the same item with its refresh token and expiry times, as a small JSON object. Debug builds use the service `dev.kylejs.prbar.debug`, so a build from Xcode never reads, renews or replaces the installed app's token: a refresh token works once, so two apps sharing one would sign each other out. It is not written to `UserDefaults`, files or logs. It is sent only in the `Authorization` header of requests to `https://api.github.com/graphql`. The notifications setting is stored in `UserDefaults`.
 
 **Keychain.** The token is in your login keychain. It is not synced to iCloud. v0.1.0 and builds you make yourself are ad hoc signed, so each build has a different code signature, and macOS may ask for Keychain access again after an update. If it asks, enter your login password and click Always Allow. Releases from v0.1.1 are signed with a stable Developer ID identity, which should stop that prompt after updates, but this is not yet confirmed. The rest of the work on how the token is stored is tracked in [#18](https://github.com/ky1ejs/pr-bar/issues/18). The decision to ship v1 ad hoc signed is in [#16](https://github.com/ky1ejs/pr-bar/issues/16).
 
