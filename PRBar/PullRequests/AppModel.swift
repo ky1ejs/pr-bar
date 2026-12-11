@@ -53,8 +53,6 @@ struct LiveServices {
     let deviceFlow: any DeviceFlowing
     let urlOpener: any URLOpener
     let pasteboard: any PasteboardWriter
-    /// Trades a refresh token for new tokens: GitHub, through `DeviceFlow`.
-    let tokenRefresher: any TokenRefreshing
     /// Asks where to save an exported log, and saves it.
     let logSaver: any LogFileSaving
     /// Builds Sparkle's updater. Called only for a `.live` launch, so no
@@ -99,16 +97,7 @@ final class AppModel {
         let notifications = mode == .live
             ? NotificationsModel(center: live.notificationCenter, defaults: defaults)
             : NotificationsModel(center: InertNotificationCenter(), defaults: defaults)
-        // Only a live launch renews tokens, which reaches GitHub.
-        let renewer: (any TokenRenewing)? = mode == .live
-            ? TokenRenewer(store: tokenStore, refresher: live.tokenRefresher)
-            : nil
-        let store = PullRequestStore(
-            tokenStore: tokenStore,
-            makeClient: makeClient,
-            observer: notifications,
-            renewer: renewer
-        )
+        let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
         self.tokenStore = tokenStore
         self.store = store
         self.notifications = notifications

@@ -5,7 +5,7 @@ import OSLog
 /// `dev.kylejs.prbar`. Settings' "Export Logs…" saves it to a file.
 ///
 /// Rules for every message, so an exported log can be sent to anyone:
-/// - Never log a token, a refresh token, a device code or a user code, not
+/// - Never log a token, a device code or a user code, not
 ///   even as `.private`.
 /// - Mark as `.public` only values PR Bar defines or that say nothing about
 ///   the user: counts, HTTP status codes, GitHub's OAuth error codes, error
@@ -22,7 +22,7 @@ enum Log {
 
     /// Launching, settings.
     static let app = Logger(subsystem: subsystem, category: "app")
-    /// Signing in, storing and renewing the token.
+    /// Signing in and storing the token.
     static let auth = Logger(subsystem: subsystem, category: "auth")
     /// Loading pull requests.
     static let load = Logger(subsystem: subsystem, category: "load")

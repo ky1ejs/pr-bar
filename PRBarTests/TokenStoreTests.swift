@@ -12,25 +12,7 @@ struct KeychainTokenStoreTests {
     }
 
     @Test func usesAppServiceByDefault() {
-        #expect(KeychainTokenStore().service == KeychainTokenStore.defaultService)
-        // Tests build in Debug, whose item is apart from the installed app's.
-        #if DEBUG
-        #expect(KeychainTokenStore.defaultService == "dev.kylejs.prbar.debug")
-        #else
-        #expect(KeychainTokenStore.defaultService == "dev.kylejs.prbar")
-        #endif
-    }
-
-    @Test func replaceStoresOnlyOverTheExpectedValue() throws {
-        let store = makeStore()
-        defer { try? store.delete() }
-        #expect(try !store.replace("old", with: "new"))
-        #expect(try store.read() == nil)
-        try store.save("old")
-        #expect(try store.replace("old", with: "new"))
-        #expect(try store.read() == "new")
-        #expect(try !store.replace("old", with: "newer"))
-        #expect(try store.read() == "new")
+        #expect(KeychainTokenStore().service == "dev.kylejs.prbar")
     }
 
     @Test func addQueryHasExpectedAttributes() {

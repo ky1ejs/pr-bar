@@ -14,14 +14,13 @@ extension LiveServices {
         deviceFlow: any DeviceFlowing = FakeDeviceFlow(),
         urlOpener: any URLOpener = FakeURLOpener(),
         pasteboard: any PasteboardWriter = FakePasteboard(),
-        tokenRefresher: any TokenRefreshing = FakeTokenRefresher(),
         logSaver: any LogFileSaving = InertLogSaver(),
         makeUpdater: @escaping @MainActor () -> any AppUpdater = { FakeUpdater() }
     ) -> LiveServices {
         LiveServices(
             tokenStore: tokenStore, loginItem: loginItem, notificationCenter: center, defaults: defaults.defaults,
             deviceFlow: deviceFlow, urlOpener: urlOpener, pasteboard: pasteboard,
-            tokenRefresher: tokenRefresher, logSaver: logSaver, makeUpdater: makeUpdater
+            logSaver: logSaver, makeUpdater: makeUpdater
         )
     }
 }
@@ -390,76 +389,5 @@ func makePullRequest(
         updatedAt: updatedAt,
         ciStatus: ciStatus,
         reviewState: reviewState
-    )
-}
-
-/// A refresher that answers from a script, in order, then repeats the last
-/// answer, and records every refresh token sent. With `isGated`, each
-/// refresh waits until the test releases it.
-final class FakeTokenRefresher: TokenRefreshing, @unchecked Sendable {
-    private let lock = NSLock()
-    private var script: [Result<AccessGrant, TokenRefreshError>]
-    private var _sent: [String] = []
-    private var _isGated = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    private let waitingCounter = Counter()
-
-    init(_ script: [Result<AccessGrant, TokenRefreshError>] = [.failure(.unavailable("not scripted"))]) {
-        precondition(!script.isEmpty)
-        self.script = script
-    }
-
-    /// The refresh tokens sent, in order.
-    var sent: [String] { lock.withLock { _sent } }
-
-    var isGated: Bool {
-        get { lock.withLock { _isGated } }
-        set { lock.withLock { _isGated = newValue } }
-    }
-
-    /// Returns once `count` refreshes are waiting to be released.
-    func waitUntilWaiting(_ count: Int) async {
-        await waitingCounter.waitUntil(count)
-    }
-
-    /// Lets every waiting refresh finish.
-    func release() {
-        let waiting = lock.withLock {
-            let waiting = waiters
-            waiters = []
-            return waiting
-        }
-        waitingCounter.set(0)
-        waiting.forEach { $0.resume() }
-    }
-
-    func refresh(refreshToken: String) async throws(TokenRefreshError) -> AccessGrant {
-        let gated = lock.withLock {
-            _sent.append(refreshToken)
-            return _isGated
-        }
-        if gated {
-            await withCheckedContinuation { continuation in
-                let count = lock.withLock {
-                    waiters.append(continuation)
-                    return waiters.count
-                }
-                waitingCounter.set(count)
-            }
-        }
-        let result = lock.withLock { script.count > 1 ? script.removeFirst() : script[0] }
-        return try result.get()
-    }
-}
-
-/// A grant like a GitHub App's: an access token that expires in eight hours
-/// and a refresh token that expires in six months, from `now`.
-func renewableGrant(_ accessToken: String, refresh refreshToken: String, now: Date) -> AccessGrant {
-    AccessGrant(
-        accessToken: accessToken,
-        scopes: [],
-        refreshToken: refreshToken,
-        expiresAt: now.addingTimeInterval(8 * 3600),
-        refreshTokenExpiresAt: now.addingTimeInterval(15_897_600)
     )
 }

@@ -4,8 +4,7 @@ import Observation
 /// How the stored token was added. Kept in the injected `UserDefaults`,
 /// which never hold the token itself.
 enum TokenSource: String, Equatable {
-    /// "Sign in with GitHub", which granted the `repo` scope (or, with a
-    /// GitHub App, the app's permissions).
+    /// "Sign in with GitHub", which granted the `repo` scope.
     case signIn
     /// "Sign in with GitHub", where GitHub granted less than `repo`, so
     /// private repositories may be missing.
@@ -13,13 +12,7 @@ enum TokenSource: String, Equatable {
     /// A pasted personal access token.
     case pasted
 
-    /// Debug builds share the installed app's `UserDefaults` (same bundle
-    /// ID) but not its Keychain item, so they record their own source.
-    #if DEBUG
-    static let defaultsKey = "tokenSource.debug"
-    #else
     static let defaultsKey = "tokenSource"
-    #endif
 
     /// The source of a stored token. A token with no source recorded was
     /// pasted: before sign-in existed, pasting was the only way to add one.
@@ -191,11 +184,10 @@ final class SettingsViewModel {
     }
 
     /// Saves a token from "Sign in with GitHub" the way a pasted one is
-    /// saved, with its refresh token when GitHub sent one. Throws when the
-    /// Keychain refuses it.
+    /// saved. Throws when the Keychain refuses it.
     private func saveGrant(_ grant: AccessGrant) throws {
         do {
-            try store.save(Credential(grant: grant).stored)
+            try store.save(grant.accessToken)
         } catch {
             Log.auth.error("Couldn't save the signed-in token: \(Log.kind(of: error), privacy: .public)")
             throw error

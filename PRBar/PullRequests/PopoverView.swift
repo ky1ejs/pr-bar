@@ -147,8 +147,7 @@ private struct MessageView: View {
     }
 }
 
-/// One banner for both sections when GitHub rejected the token and it
-/// couldn't be renewed.
+/// One banner for both sections when GitHub rejected the token.
 private struct TokenRejectedBanner: View {
     let source: TokenSource
     let signInAgain: () -> Void

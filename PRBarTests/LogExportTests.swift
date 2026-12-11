@@ -40,7 +40,7 @@ struct LogExportTests {
     @Test func exportsTheLastDayWithAHeader() throws {
         let reader = FakeLogReader(lines: [
             LogLine(date: now.addingTimeInterval(-2 * 86_400), category: "auth", level: "notice", message: "too old"),
-            LogLine(date: now.addingTimeInterval(-60), category: "auth", level: "notice", message: "Renewed the token"),
+            LogLine(date: now.addingTimeInterval(-60), category: "auth", level: "notice", message: "Signed in"),
             LogLine(date: now.addingTimeInterval(-30), category: "load", level: "error", message: "authored failed: HTTP 502"),
         ])
         let saver = FakeLogSaver()
@@ -55,7 +55,7 @@ struct LogExportTests {
         #expect(saved.text.contains(version.displayText))
         #expect(saved.text.contains("Tokens are never logged"))
         #expect(!saved.text.contains("too old"))
-        #expect(saved.text.contains("notice [auth] Renewed the token\n"))
+        #expect(saved.text.contains("notice [auth] Signed in\n"))
         #expect(saved.text.contains("error [load] authored failed: HTTP 502\n"))
         #expect(export.message == "Saved saved.txt.")
         #expect(!export.failed)
