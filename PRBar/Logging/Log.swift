@@ -11,9 +11,10 @@ import OSLog
 ///   the user: counts, HTTP status codes, GitHub's OAuth error codes, error
 ///   kinds (`kind(of:)`, `GitHubError.logKind`), times and enum names.
 /// - Anything else (repository names, pull request titles, messages from
-///   GitHub, file paths) is `.private`, or left out. Unified logging shows a
-///   private value as `<private>` to everything but a debugger, the export
-///   included.
+///   GitHub, file paths) is `.private`, or left out. Console and `log` show
+///   a private value as `<private>`. The export replaces it with
+///   `<private>` itself (`LogRedaction`), because a process reading its own
+///   log gets private values in full.
 /// - Log what happened (`notice`) and what failed (`error`). `info` and
 ///   `debug` messages are not kept, so the export would not have them.
 enum Log {

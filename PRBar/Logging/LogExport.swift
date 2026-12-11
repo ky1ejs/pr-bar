@@ -21,7 +21,12 @@ protocol LogReading: Sendable {
 
 /// Reads this process's messages from unified logging. An app can read only
 /// its own process's log without admin rights, so the log starts when PR
-/// Bar last launched. Private values come back as `<private>`.
+/// Bar last launched.
+///
+/// A process reading its own log gets private values in full, so each
+/// message is rebuilt from its format string and arguments, with every
+/// value that wasn't logged as public replaced by `<private>`
+/// (`LogRedaction`). `composedMessage` is never used.
 struct ProcessLogReader: LogReading {
     func lines(since date: Date) throws -> [LogLine] {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
@@ -29,7 +34,29 @@ struct ProcessLogReader: LogReading {
         return try store.getEntries(at: store.position(date: date), matching: predicate)
             .compactMap { $0 as? OSLogEntryLog }
             .filter { $0.date >= date }
-            .map { LogLine(date: $0.date, category: $0.category, level: Self.name($0.level), message: $0.composedMessage) }
+            .map { entry in
+                LogLine(
+                    date: entry.date,
+                    category: entry.category,
+                    level: Self.name(entry.level),
+                    message: LogRedaction.message(format: entry.formatString, arguments: Self.arguments(entry.components))
+                )
+            }
+    }
+
+    /// One argument per placeholder. A component with no placeholder holds
+    /// only the text after the last one.
+    private static func arguments(_ components: [OSLogMessageComponent]) -> [LogRedaction.Argument] {
+        components.filter { !$0.placeholder.isEmpty }.map { component -> LogRedaction.Argument in
+            switch component.argumentCategory {
+            case .string: .text(component.argumentStringValue)
+            case .int64: .number(String(component.argumentInt64Value))
+            case .uInt64: .number(String(component.argumentUInt64Value))
+            case .double: .number(String(component.argumentDoubleValue))
+            case .data, .undefined: .other
+            @unknown default: .other
+            }
+        }
     }
 
     private static func name(_ level: OSLogEntryLog.Level) -> String {
@@ -149,7 +176,7 @@ final class LogExportModel {
             PR Bar log
             \(version.displayText), macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)
             Exported \(exportedAt.formatted(time)). Covers the last 24 hours, back to when PR Bar last launched.
-            Tokens are never logged. Values shown as <private> were left out by macOS.
+            Tokens are never logged. Values not logged as public show as <private>.
 
 
             """

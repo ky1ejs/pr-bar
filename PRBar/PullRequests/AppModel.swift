@@ -133,10 +133,7 @@ final class AppModel {
             logExport: logExport,
             defaults: defaults
         ) {
-            Task {
-                await renewer?.reset()
-                await store.tokenDidChange()
-            }
+            Task { await store.tokenDidChange() }
         }
     }
 

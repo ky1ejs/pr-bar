@@ -74,6 +74,12 @@ actor TokenRenewer: TokenRenewing {
     private var refused: String?
     /// Bumped by `reset()`, so a refresh started before it saves nothing.
     private var epoch = 0
+    /// The credential in use, read from the Keychain once. After a renewal
+    /// it is the new one, even if saving it failed.
+    private var credential: Credential?
+    /// What the Keychain holds, as last read or written. A renewal is saved
+    /// only over this value.
+    private var keychainValue: String?
 
     init(store: any TokenStore, refresher: any TokenRefreshing, now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
@@ -111,11 +117,18 @@ actor TokenRenewer: TokenRenewing {
         epoch += 1
         running = nil
         refused = nil
+        credential = nil
+        keychainValue = nil
     }
 
+    /// The credential in use. The Keychain is read only the first time, and
+    /// again after `reset()`: every token change in the app goes through it.
     private func storedCredential() -> Credential? {
+        if let credential { return credential }
         do {
-            return try store.read().map(Credential.init(stored:))
+            keychainValue = try store.read()
+            credential = keychainValue.map(Credential.init(stored:))
+            return credential
         } catch {
             Log.auth.error("Couldn't read the token from the Keychain: \(Log.kind(of: error), privacy: .public)")
             return nil
@@ -166,15 +179,20 @@ actor TokenRenewer: TokenRenewing {
         // the token can't renew again, and a 401 leads to signing in.
         let new = Credential(grant: grant)
         do {
-            guard try store.replace(old.stored, with: new.stored) else {
+            guard try store.replace(keychainValue ?? old.stored, with: new.stored) else {
                 Log.auth.notice("The stored token changed during a refresh; using the stored one")
+                credential = nil
                 return storedCredential().map { RenewalOutcome.renewed($0.accessToken) } ?? .notRenewable
             }
+            keychainValue = new.stored
         } catch {
-            // The new token works until the app quits, but the refresh token
-            // that comes with it is lost then.
+            // The old refresh token is used up, so the new credential stays
+            // in memory and is used and renewed from there. The next renewal
+            // tries the save again; if PR Bar quits first, signing in again
+            // is needed.
             Log.auth.error("Couldn't save the renewed token to the Keychain: \(Log.kind(of: error), privacy: .public)")
         }
+        credential = new
         Log.auth.notice("Renewed the token: \(grant.logSummary, privacy: .public)")
         return .renewed(new.accessToken)
     }

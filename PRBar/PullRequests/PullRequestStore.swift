@@ -153,6 +153,8 @@ final class PullRequestStore {
         tokenState = .unknown
         states = [:]
         observer?.resetBaseline()
+        // The renewer holds the old credential in memory.
+        await renewer?.reset()
         await refresh()
     }
 

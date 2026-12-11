@@ -20,11 +20,17 @@ struct Credential: Sendable, Equatable {
     /// When `refreshToken` stops working, if GitHub said.
     let refreshTokenExpiresAt: Date?
 
+    /// Expiry times are rounded down to whole seconds, so a credential reads
+    /// back from the Keychain equal to the one written.
     init(accessToken: String, refreshToken: String? = nil, expiresAt: Date? = nil, refreshTokenExpiresAt: Date? = nil) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
-        self.expiresAt = expiresAt
-        self.refreshTokenExpiresAt = refreshTokenExpiresAt
+        self.expiresAt = expiresAt.map(Self.wholeSeconds)
+        self.refreshTokenExpiresAt = refreshTokenExpiresAt.map(Self.wholeSeconds)
+    }
+
+    private static func wholeSeconds(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
     }
 
     /// The credential a sign-in or a refresh granted.

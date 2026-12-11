@@ -13,7 +13,13 @@ enum TokenSource: String, Equatable {
     /// A pasted personal access token.
     case pasted
 
+    /// Debug builds share the installed app's `UserDefaults` (same bundle
+    /// ID) but not its Keychain item, so they record their own source.
+    #if DEBUG
+    static let defaultsKey = "tokenSource.debug"
+    #else
     static let defaultsKey = "tokenSource"
+    #endif
 
     /// The source of a stored token. A token with no source recorded was
     /// pasted: before sign-in existed, pasting was the only way to add one.

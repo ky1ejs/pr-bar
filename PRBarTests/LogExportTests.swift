@@ -104,8 +104,35 @@ struct LogExportTests {
         let found = try #require(line, "The test message never reached the log")
         #expect(found.category == "app")
         #expect(found.level == "notice")
+        #expect(found.message == "\(marker) carries <private>")
         #expect(!found.message.contains(secret))
-        #expect(found.message.contains("<private>"))
+    }
+}
+
+struct LogRedactionTests {
+    @Test func keepsOnlyPublicValues() {
+        let message = LogRedaction.message(
+            format: "%{public}s loaded %{public}ld of %ld for %{private}s and %s",
+            arguments: [.text("involved"), .number("3"), .number("7"), .text("secret/repo"), .text("ghu_x")]
+        )
+        #expect(message == "involved loaded 3 of 7 for <private> and <private>")
+    }
+
+    @Test func numbersMarkedPrivateStayPrivate() {
+        #expect(LogRedaction.message(format: "%{private}ld left", arguments: [.number("5")]) == "<private> left")
+    }
+
+    @Test func percentSignsAreText() {
+        #expect(LogRedaction.message(format: "100%% of %{public}@", arguments: [.text("rows")]) == "100% of rows")
+    }
+
+    @Test func bytesAndMissingValuesStayPrivate() {
+        #expect(LogRedaction.message(format: "%{public}s %{public}@", arguments: [.text(nil), .other]) == "<private> <private>")
+    }
+
+    @Test func misalignedArgumentsHideEveryValue() {
+        let message = LogRedaction.message(format: "%{public}s and %{public}s", arguments: [.text("ghu_x")])
+        #expect(message == "<private> and <private>")
     }
 }
 

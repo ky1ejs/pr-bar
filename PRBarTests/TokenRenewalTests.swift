@@ -63,7 +63,7 @@ struct TokenRenewerTests {
         )
     }
 
-    private func makeRenewer(_ store: InMemoryTokenStore, _ refresher: FakeTokenRefresher) -> TokenRenewer {
+    private func makeRenewer(_ store: any TokenStore, _ refresher: FakeTokenRefresher) -> TokenRenewer {
         let clock = self.clock
         return TokenRenewer(store: store, refresher: refresher, now: { clock.now })
     }
@@ -208,6 +208,77 @@ struct TokenRenewerTests {
 
         #expect(await outcome == .renewed("ghp_pasted"))
         #expect(try store.read() == "ghp_pasted")
+    }
+
+    @Test func keychainIsReadOnceUntilReset() async throws {
+        let store = CountingTokenStore(token: renewable("a1", "r1", expiresIn: 3600).stored)
+        let renewer = makeRenewer(store, FakeTokenRefresher())
+        _ = await renewer.tokenForLoad(current: "a1")
+        _ = await renewer.tokenForLoad(current: "a1")
+        #expect(store.reads == 1)
+
+        try store.save(renewable("b1", "s1", expiresIn: 3600).stored)
+        await renewer.reset()
+        #expect(await renewer.tokenForLoad(current: "a1") == "b1")
+        #expect(store.reads == 2)
+    }
+
+    @Test func renewalThatCantBeSavedIsKeptAndSavedNextTime() async throws {
+        let store = CountingTokenStore(token: renewable("a1", "r1").stored)
+        store.failsSaves = true
+        let refresher = FakeTokenRefresher([
+            .success(renewableGrant("a2", refresh: "r2", now: clock.now)),
+            .success(renewableGrant("a3", refresh: "r3", now: clock.now)),
+        ])
+        let renewer = makeRenewer(store, refresher)
+
+        #expect(await renewer.renew(rejected: "a1") == .renewed("a2"))
+        // The Keychain still holds a1, but the renewed token is used, and
+        // the used refresh token is never sent again.
+        #expect(await renewer.tokenForLoad(current: "a1") == "a2")
+        #expect(await renewer.renew(rejected: "a1") == .renewed("a2"))
+
+        store.failsSaves = false
+        #expect(await renewer.renew(rejected: "a2") == .renewed("a3"))
+        #expect(refresher.sent == ["r1", "r2"])
+        #expect(try stored(store.inner)?.accessToken == "a3")
+    }
+}
+
+/// An in-memory store that counts reads and can refuse to save.
+private final class CountingTokenStore: TokenStore, @unchecked Sendable {
+    let inner: InMemoryTokenStore
+    private let lock = NSLock()
+    private var _reads = 0
+    private var _failsSaves = false
+
+    init(token: String) {
+        inner = InMemoryTokenStore(token: token)
+    }
+
+    var reads: Int { lock.withLock { _reads } }
+    var failsSaves: Bool {
+        get { lock.withLock { _failsSaves } }
+        set { lock.withLock { _failsSaves = newValue } }
+    }
+
+    func save(_ token: String) throws {
+        if failsSaves { throw KeychainTokenStore.KeychainError(status: -1) }
+        try inner.save(token)
+    }
+
+    func read() throws -> String? {
+        lock.withLock { _reads += 1 }
+        return try inner.read()
+    }
+
+    func delete() throws {
+        try inner.delete()
+    }
+
+    func replace(_ expected: String, with new: String) throws -> Bool {
+        if failsSaves { throw KeychainTokenStore.KeychainError(status: -1) }
+        return try inner.replace(expected, with: new)
     }
 }
 
