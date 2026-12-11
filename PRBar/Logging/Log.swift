@@ -37,9 +37,34 @@ enum Log {
             return "KeychainError \(error.status)"
         case let error as GitHubError:
             return error.logKind
+        case let error as DeviceFlowError:
+            return error.logKind
         default:
             let error = error as NSError
             return "\(error.domain) \(error.code)"
+        }
+    }
+}
+
+extension DeviceFlowError {
+    /// The case and its safe details, for the log: GitHub's OAuth error
+    /// codes and HTTP statuses, never a description, which can quote a
+    /// response.
+    var logKind: String {
+        switch self {
+        case .expiredToken: "expired_token"
+        case .accessDenied: "access_denied"
+        case .deviceFlowDisabled: "device_flow_disabled"
+        case .incorrectClientCredentials: "incorrect_client_credentials"
+        case .incorrectDeviceCode: "incorrect_device_code"
+        case .unsupportedGrantType: "unsupported_grant_type"
+        case .codeExpired: "code expired before authorization"
+        case .unexpectedError(let code): "unexpected GitHub error \(code)"
+        case .httpStatus(let status): "HTTP \(status)"
+        case .transport: "no response"
+        case .decoding: "unreadable response"
+        case .untrustedVerificationURL: "verification page not on github.com"
+        case .cancelled: "cancelled"
         }
     }
 }

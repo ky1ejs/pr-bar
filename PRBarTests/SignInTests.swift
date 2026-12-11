@@ -119,6 +119,50 @@ struct SignInTests {
         #expect(harness.factory.tokens == [token])
     }
 
+    // MARK: - Signing in again
+
+    @Test func signingInAgainKeepsTheOldTokenUntilTheNewOneIsGranted() async throws {
+        let harness = SignInHarness("again", tokenStore: InMemoryTokenStore(token: "gho_old"))
+        harness.settings.refresh()
+        #expect(harness.settings.status == .stored)
+
+        harness.settings.signInAgain()
+        await harness.flow.waitUntilPolling(1)
+        #expect(try harness.tokenStore.read() == "gho_old")
+        #expect(harness.changes == 0)
+
+        try await harness.finishPoll(with: .success(repoGrant))
+        #expect(try harness.tokenStore.read() == token)
+        #expect(harness.changes == 1)
+    }
+
+    @Test func cancellingSignInAgainLeavesTheOldToken() async throws {
+        let harness = SignInHarness("again-cancel", tokenStore: InMemoryTokenStore(token: "gho_old"))
+        harness.settings.refresh()
+        harness.settings.signInAgain()
+        await harness.flow.waitUntilPolling(1)
+
+        harness.signIn.cancel()
+        await harness.signIn.replaced?.value
+        #expect(harness.signIn.phase == .idle)
+        #expect(try harness.tokenStore.read() == "gho_old")
+        #expect(harness.settings.status == .stored)
+        #expect(harness.changes == 0)
+    }
+
+    @Test func signInAgainLeavesARunningSignInAlone() async {
+        let harness = SignInHarness("again-running", tokenStore: InMemoryTokenStore(token: "gho_old"))
+        harness.settings.refresh()
+        harness.settings.signInAgain()
+        await harness.flow.waitUntilPolling(1)
+
+        // The popover's banner button, pressed while the code is showing.
+        harness.settings.signInAgain()
+        #expect(harness.flow.requestCount == 1)
+        #expect(harness.flow.cancelledPolls == 0)
+        #expect(harness.signIn.isInProgress)
+    }
+
     @Test func copyAndOpenGoThroughTheSeams() async {
         let harness = SignInHarness("copy-open")
         // Nothing to copy or open before a code is shown.

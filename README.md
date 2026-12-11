@@ -52,11 +52,11 @@ Click the menu bar item, then the gear icon. Under "GitHub account", click Sign 
 
 The code expires, and settings shows the time left ("Code expires in 14:05"). Cancel stops the sign-in. Closing the popover does not: the sign-in keeps waiting, and it finishes even while the popover is closed. Open settings again to see the code. Saving a pasted token, or removing the token, cancels a pending sign-in.
 
-If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code.
+If sign-in fails, settings shows why in red, for example that the code expired, that it was cancelled on GitHub, or that GitHub can't be reached. Click Start again for a new code, or Cancel to close the message. Cancelling while signing in again leaves the current token in use.
 
 When it works, settings says "Signed in with GitHub", with Sign in again and Sign out buttons.
 
-**Signing in again.** Sign in again starts a new sign-in while the current token stays in use. Its token replaces the old one only once GitHub grants it, so cancelling leaves you signed in. The popover offers the same button when GitHub rejects the token (see [Messages](#messages)).
+**Signing in again.** Sign in again starts a new sign-in while the current token stays in use. Its token replaces the old one only once GitHub grants it, so cancelling leaves you signed in. The popover offers the same button when GitHub rejects the token (see [Messages](#messages)). While a sign-in is already waiting for its code, the button shows that sign-in instead of starting another.
 
 **Why GitHub rejects a token.** PR Bar signs in with an OAuth App. Its tokens never expire and have no refresh token, so nothing can renew one: GitHub revokes one only when it goes unused for a year, when you or the app's owner revoke it, when it is pushed to a public repository, or when an eleventh token for the same app and scope pushes out the oldest or least recently used one. A rejected token needs Sign in again. Your GitHub security log (Settings, Security log) shows an `oauth_authorization.destroy` entry when GitHub revoked it, and PR Bar's log (see [Logs](#logs)) shows when it signed in and when GitHub first answered 401.
 
@@ -172,7 +172,7 @@ The "Launch at login" switch in settings registers PR Bar as a login item with `
 
 Click the gear in the popover. Settings has:
 
-- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
+- The GitHub account: Sign in with GitHub when no token is stored; "Signed in with GitHub" with Sign in again and Sign out after signing in; or "Using a personal access token" with Remove token (see [Sign in with GitHub](#sign-in-with-github)). The "Use a personal access token instead" disclosure holds the token field, which never shows the stored token.
 - The launch at login switch.
 - The notifications switch.
 - Automatic update checks, Check for Updates… and the running version.

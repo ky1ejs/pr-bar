@@ -93,8 +93,10 @@ final class SettingsViewModel {
     var storedTokenSource: TokenSource { TokenSource.read(from: defaults) }
 
     /// "Sign in again": a new sign-in whose token replaces the stored one
-    /// once GitHub grants it. The stored token stays until then.
+    /// once GitHub grants it. The stored token stays until then. A sign-in
+    /// already running is left alone, so its code keeps working.
     func signInAgain() {
+        guard !signIn.isInProgress else { return }
         Log.auth.notice("Signing in again")
         signIn.start()
     }

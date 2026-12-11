@@ -27,6 +27,9 @@ final class PullRequestStore {
 
     private(set) var tokenState: TokenState = .unknown
     private(set) var states: [PullRequestSection.ID: SectionState] = [:]
+    /// Whether GitHub answered the last finished load for this token with
+    /// 401. Kept while the next load runs, so the banner doesn't flicker.
+    private(set) var tokenRejected = false
     /// True while a refresh runs.
     private(set) var isRefreshing = false
 
@@ -79,10 +82,7 @@ final class PullRequestStore {
 
     /// Whether GitHub rejected the token: the popover shows one banner
     /// asking for a new sign-in or token.
-    var needsNewToken: Bool {
-        guard tokenState == .present else { return false }
-        return states.values.contains { $0.phase == .failed(.unauthorized) }
-    }
+    var needsNewToken: Bool { tokenState == .present && tokenRejected }
 
     /// The number of pull requests waiting on the user's review, from the
     /// last successful load; nil before one or without a token.
@@ -124,6 +124,7 @@ final class PullRequestStore {
                 token = nil
                 tokenState = .missing
                 states = [:]
+                tokenRejected = false
                 observer?.resetBaseline()
                 return
             }
@@ -145,6 +146,7 @@ final class PullRequestStore {
         token = nil
         tokenState = .unknown
         states = [:]
+        tokenRejected = false
         observer?.resetBaseline()
         await refresh()
     }
@@ -212,6 +214,7 @@ final class PullRequestStore {
             self.token = nil
             tokenState = .missing
             states = [:]
+            tokenRejected = false
             observer?.resetBaseline()
             return
         }
@@ -245,6 +248,16 @@ final class PullRequestStore {
             }
             states[section.id] = state
         }
+        let rejected = results.contains { result in
+            if case .failure(.unauthorized) = result { return true }
+            return false
+        }
+        if rejected && !tokenRejected {
+            Log.auth.error("GitHub rejected the token (HTTP 401)")
+        } else if !rejected && tokenRejected {
+            Log.auth.notice("GitHub accepts the token again")
+        }
+        tokenRejected = rejected
         // Only sections that loaded, from a load still current.
         observer?.pullRequestsLoaded(loaded)
     }

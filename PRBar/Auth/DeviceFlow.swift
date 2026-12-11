@@ -198,7 +198,6 @@ struct DeviceFlow: Sendable {
                 let interval = (try? JSONDecoder().decode(SlowDownResponse.self, from: data))?.interval
                 return .slowDown(interval: interval.flatMap { $0 > 0 ? $0 : nil })
             default:
-                Log.auth.error("Sign-in ended with GitHub error \(code, privacy: .public)")
                 throw finalError(code) ?? .unexpectedError(code: code)
             }
         }
