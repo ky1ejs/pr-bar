@@ -53,6 +53,8 @@ struct LiveServices {
     let deviceFlow: any DeviceFlowing
     let urlOpener: any URLOpener
     let pasteboard: any PasteboardWriter
+    /// Trades a refresh token for new tokens: GitHub, through `DeviceFlow`.
+    let tokenRefresher: any TokenRefreshing
     /// Asks where to save an exported log, and saves it.
     let logSaver: any LogFileSaving
     /// Builds Sparkle's updater. Called only for a `.live` launch, so no
@@ -68,6 +70,9 @@ final class AppModel {
     let store: PullRequestStore
     let settings: SettingsViewModel
     let notifications: NotificationsModel
+    /// Whether the Mac is asleep; watched from `start()` in a live launch
+    /// only.
+    private let sleepState: SleepState
 
     /// Where non-live launches keep the notifications setting, apart from
     /// the app's own defaults.
@@ -97,8 +102,20 @@ final class AppModel {
         let notifications = mode == .live
             ? NotificationsModel(center: live.notificationCenter, defaults: defaults)
             : NotificationsModel(center: InertNotificationCenter(), defaults: defaults)
-        let store = PullRequestStore(tokenStore: tokenStore, makeClient: makeClient, observer: notifications)
+        // Only a live launch renews tokens, which reaches GitHub.
+        let renewer: (any TokenRenewing)? = mode == .live
+            ? TokenRenewer(store: tokenStore, refresher: live.tokenRefresher)
+            : nil
+        let sleepState = SleepState()
+        let store = PullRequestStore(
+            tokenStore: tokenStore,
+            makeClient: makeClient,
+            isAsleep: { sleepState.isAsleep },
+            observer: notifications,
+            renewer: renewer
+        )
         self.tokenStore = tokenStore
+        self.sleepState = sleepState
         self.store = store
         self.notifications = notifications
         // Only a live launch reaches SMAppService; every other mode is inert.
@@ -129,10 +146,12 @@ final class AppModel {
     /// Whether launching loads pull requests and starts the timer.
     var loadsAtLaunch: Bool { mode != .testHost }
 
-    /// Starts handling notification clicks and the updater, loads the
-    /// sections for the menu bar count and starts the refresh timer.
+    /// Starts handling notification clicks and the updater, watching sleep
+    /// and wake (live only), loads the sections for the menu bar count and
+    /// starts the refresh timer.
     func start() {
         guard loadsAtLaunch else { return }
+        if mode == .live { sleepState.start() }
         notifications.activate()
         settings.updates.start()
         store.startTimer()

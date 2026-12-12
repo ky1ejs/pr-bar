@@ -124,6 +124,45 @@ struct PullRequestStoreTests {
         #expect(!store.needsNewToken)
     }
 
+    /// Dec 12, 2026: a load that got no response logged "GitHub accepts
+    /// the token again" and hid the banner, though GitHub never answered.
+    @Test func loadThatNeverReachesGitHubKeepsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        #expect(store.needsNewToken)
+
+        client.respond(.reviewRequested, with: .failure(.transport("offline")))
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(store.needsNewToken)
+    }
+
+    @Test func serverErrorKeepsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+
+        client.respond(.reviewRequested, with: .failure(.httpStatus(502)))
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(store.needsNewToken)
+    }
+
+    @Test func oneLoadedSectionClearsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+
+        client.respond(.reviewRequested, with: [makePullRequest(id: "r1")])
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(!store.needsNewToken)
+    }
+
     @Test func aNewTokenClearsTheRejection() async throws {
         let tokenStore = InMemoryTokenStore(token: "ghp_old")
         let store = makeStore(tokenStore: tokenStore)
@@ -265,6 +304,31 @@ struct PullRequestStoreTests {
         await store.refresh()
         await store.refresh()
         #expect(client.calls.count == 4)
+    }
+
+    @Test func timerSkipsRefreshesWhileTheMacSleeps() async {
+        let clock = self.clock
+        let asleep = MainActorFlag(true)
+        let store = PullRequestStore(
+            tokenStore: InMemoryTokenStore(token: "ghp_test"),
+            makeClient: factory.make,
+            refreshInterval: .seconds(300),
+            sleep: { try await clock.sleep($0) },
+            now: { clock.now },
+            isAsleep: { asleep.value }
+        )
+        store.startTimer()
+        await waitUntil { clock.sleeperCount == 1 }
+
+        clock.fire()
+        await waitUntil { clock.requested.count == 2 && clock.sleeperCount == 1 }
+        #expect(client.calls.isEmpty)
+
+        asleep.value = false
+        clock.fire()
+        await waitUntil { client.calls.count == 2 && clock.sleeperCount == 1 }
+        #expect(client.calls.count == 2)
+        store.stopTimer()
     }
 
     @Test func timerRefreshesEveryInterval() async {

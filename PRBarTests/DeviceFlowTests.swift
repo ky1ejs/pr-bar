@@ -372,6 +372,19 @@ struct DeviceFlowPollingTests {
         #expect(grant.grantsRequestedScope)
     }
 
+    /// PR Bar's OAuth App answers a sign-in with an expiring token: GitHub
+    /// rejected one 8 hours after it was granted (Dec 12, 2026).
+    @Test func expiringSignInKeepsItsRefreshTokenAndScope() async throws {
+        let harness = try Harness(polls: [.json(#"{"access_token":"gho_x","expires_in":28800,"refresh_token":"ghr_x","refresh_token_expires_in":15897600,"scope":"repo","token_type":"bearer"}"#)])
+        let grant = try await harness.run().result.get()
+
+        #expect(grant.refreshToken == "ghr_x")
+        #expect(grant.expiresAt != nil)
+        #expect(grant.refreshTokenExpiresAt != nil)
+        #expect(grant.grantsRequestedScope)
+        #expect(Credential(grant: grant).isRenewable)
+    }
+
     @Test(arguments: [
         ("public_repo", ["public_repo"]),
         ("", []),
@@ -556,6 +569,84 @@ struct DeviceFlowPollingTests {
         #expect(result.failure == .cancelled)
         #expect(harness.clock.sleeperCount == 0)
         #expect(await harness.transport.polls.isEmpty)
+    }
+}
+
+// MARK: - Refreshing an expiring token
+
+struct DeviceFlowRefreshTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func refresh(_ reply: ScriptedTransport.Reply) async -> (Result<AccessGrant, TokenRefreshError>, ScriptedTransport) {
+        let transport = ScriptedTransport([reply])
+        let now = self.now
+        let flow = DeviceFlow(transport: transport, now: { now })
+        do throws(TokenRefreshError) {
+            return (.success(try await flow.refresh(refreshToken: "ghr_old")), transport)
+        } catch {
+            return (.failure(error), transport)
+        }
+    }
+
+    @Test func sendsTheRefreshTokenAsGitHubDocuments() async throws {
+        let body = #"{"access_token": "ghu_new", "expires_in": 28800, "refresh_token": "ghr_new", "refresh_token_expires_in": 15897600, "scope": "repo", "token_type": "bearer"}"#
+        let (result, transport) = await refresh(.json(body))
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.url == DeviceFlow.accessTokenURL)
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
+        #expect(formFields(request) == [
+            "client_id": OAuthApp.clientID,
+            "grant_type": "refresh_token",
+            "refresh_token": "ghr_old",
+        ])
+
+        let grant = try result.get()
+        #expect(grant.accessToken == "ghu_new")
+        #expect(grant.refreshToken == "ghr_new")
+        #expect(grant.scopes == ["repo"])
+        #expect(grant.grantsRequestedScope)
+        #expect(grant.expiresAt == now.addingTimeInterval(28800))
+        #expect(grant.refreshTokenExpiresAt == now.addingTimeInterval(15_897_600))
+    }
+
+    @Test func refusedRefreshTokenIsRejected() async {
+        let (result, _) = await refresh(.json(#"{"error": "bad_refresh_token", "error_description": "The refresh token passed is incorrect or expired."}"#))
+        #expect(result.failure == .rejected(code: "bad_refresh_token"))
+    }
+
+    @Test(arguments: [400, 401, 404])
+    func clientErrorIsRejected(status: Int) async {
+        let (result, _) = await refresh(.json("{}", status: status))
+        #expect(result.failure == .rejected(code: "HTTP \(status)"))
+    }
+
+    @Test(arguments: [429, 500, 502, 503])
+    func serverErrorIsUnavailableWhateverTheBody(status: Int) async {
+        let (result, _) = await refresh(.json(#"{"error": "server_error"}"#, status: status))
+        #expect(result.failure == .unavailable("HTTP \(status)"))
+    }
+
+    @Test func noResponseIsUnavailable() async {
+        let (result, _) = await refresh(.offline)
+        #expect(result.failure == .unavailable("no response"))
+    }
+
+    @Test func unreadableBodyIsUnavailableAndQuotesNothing() async throws {
+        let (result, _) = await refresh(.json(#"{"refresh_token": "ghr_secret"}"#))
+        guard case .unavailable(let detail) = try #require(result.failure) else {
+            Issue.record("Expected unavailable, got \(String(describing: result.failure))")
+            return
+        }
+        #expect(!detail.contains("ghr_secret"))
+    }
+
+    @Test func nonExpiringTokenHasNoRefreshToken() async throws {
+        let (result, _) = await refresh(.json(#"{"access_token": "gho_x", "scope": "repo", "token_type": "bearer"}"#))
+        let grant = try result.get()
+        #expect(grant.refreshToken == nil)
+        #expect(grant.expiresAt == nil)
     }
 }
 
