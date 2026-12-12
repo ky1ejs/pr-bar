@@ -9,6 +9,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only by default: every job only checks out the repo. A job that needs
+# more declares its own permissions.
+permissions:
+  contents: read
+
 jobs:
   readme-screenshot:
     # Pull requests only, no secrets. Fails a pull request in which a commit
