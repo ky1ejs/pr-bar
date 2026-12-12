@@ -1,8 +1,9 @@
-# Dependabot's PRs are reviewed, not auto-merged: each one is a prompt to read
-# the release notes and adopt what the new version makes possible, not only to
-# move the version.
+# Every update here waits for a person, never auto-merged: GitHub Actions is
+# the only ecosystem, and an action's code runs with this repo's secrets, so
+# even a patch is reviewed. Read the release notes and adopt what the new
+# version makes possible, not only the version.
 #
-# GitHub Actions is the only ecosystem here. The app's one package, Sparkle, is
+# Dependabot does not cover the app's one package, Sparkle. It is
 # declared in project.yml for xcodegen (pinned to a commit, not a version) and
 # the generated .xcodeproj is never committed, so there is no Package.swift or
 # Package.resolved for Dependabot's swift ecosystem to read. Bump Sparkle by
