@@ -124,6 +124,45 @@ struct PullRequestStoreTests {
         #expect(!store.needsNewToken)
     }
 
+    /// Dec 12, 2026: a load that got no response logged "GitHub accepts
+    /// the token again" and hid the banner, though GitHub never answered.
+    @Test func loadThatNeverReachesGitHubKeepsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+        #expect(store.needsNewToken)
+
+        client.respond(.reviewRequested, with: .failure(.transport("offline")))
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(store.needsNewToken)
+    }
+
+    @Test func serverErrorKeepsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+
+        client.respond(.reviewRequested, with: .failure(.httpStatus(502)))
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(store.needsNewToken)
+    }
+
+    @Test func oneLoadedSectionClearsTheRejection() async {
+        let store = makeStore()
+        client.respond(.reviewRequested, with: .failure(.unauthorized))
+        client.respond(.authored, with: .failure(.unauthorized))
+        await store.refresh()
+
+        client.respond(.reviewRequested, with: [makePullRequest(id: "r1")])
+        client.respond(.authored, with: .failure(.transport("offline")))
+        await store.refresh()
+        #expect(!store.needsNewToken)
+    }
+
     @Test func aNewTokenClearsTheRejection() async throws {
         let tokenStore = InMemoryTokenStore(token: "ghp_old")
         let store = makeStore(tokenStore: tokenStore)

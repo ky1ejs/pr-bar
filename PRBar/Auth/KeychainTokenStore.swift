@@ -3,8 +3,19 @@ import Security
 
 /// Stores the token as a generic password item in the Keychain.
 struct KeychainTokenStore: TokenStore {
-    /// The Keychain service the app uses.
+    /// The Keychain service the app uses. Debug builds use their own, so a
+    /// build from Xcode never reads, replaces or refreshes the installed
+    /// app's token: a refresh token works once, so two apps sharing one
+    /// would sign each other out.
+    #if DEBUG
+    static let defaultService = "dev.kylejs.prbar.debug"
+    #else
     static let defaultService = "dev.kylejs.prbar"
+    #endif
+
+    /// Serializes this process's Keychain calls, so `replace` is atomic
+    /// against `save` and `delete` from anywhere in the app.
+    private static let lock = NSLock()
 
     struct KeychainError: Error, Equatable, CustomStringConvertible {
         let status: OSStatus
@@ -52,6 +63,26 @@ struct KeychainTokenStore: TokenStore {
     }
 
     func save(_ token: String) throws {
+        try Self.lock.withLock { try unlockedSave(token) }
+    }
+
+    func read() throws -> String? {
+        try Self.lock.withLock { try unlockedRead() }
+    }
+
+    func delete() throws {
+        try Self.lock.withLock { try unlockedDelete() }
+    }
+
+    func replace(_ expected: String, with new: String) throws -> Bool {
+        try Self.lock.withLock {
+            guard try unlockedRead() == expected else { return false }
+            try unlockedSave(new)
+            return true
+        }
+    }
+
+    private func unlockedSave(_ token: String) throws {
         let data = Data(token.utf8)
         var status = SecItemAdd(addQuery(for: data) as CFDictionary, nil)
         if status == errSecDuplicateItem {
@@ -65,7 +96,7 @@ struct KeychainTokenStore: TokenStore {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    func read() throws -> String? {
+    private func unlockedRead() throws -> String? {
         var query = identity
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -78,7 +109,7 @@ struct KeychainTokenStore: TokenStore {
         return String(data: data, encoding: .utf8)
     }
 
-    func delete() throws {
+    private func unlockedDelete() throws {
         let status = SecItemDelete(identity as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
