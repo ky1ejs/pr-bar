@@ -463,3 +463,10 @@ func renewableGrant(_ accessToken: String, refresh refreshToken: String, now: Da
         refreshTokenExpiresAt: now.addingTimeInterval(15_897_600)
     )
 }
+
+/// A flag the main actor reads and sets, such as whether the Mac sleeps.
+@MainActor
+final class MainActorFlag {
+    var value: Bool
+    init(_ value: Bool) { self.value = value }
+}

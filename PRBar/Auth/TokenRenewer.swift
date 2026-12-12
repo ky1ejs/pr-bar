@@ -20,6 +20,20 @@ protocol TokenRefreshing: Sendable {
 
 extension DeviceFlow: TokenRefreshing {}
 
+extension RenewalOutcome: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Never shows the renewed token.
+    var description: String {
+        switch self {
+        case .renewed: "renewed"
+        case .notRenewable: "notRenewable"
+        case .rejected: "rejected"
+        case .unavailable: "unavailable"
+        }
+    }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: []) }
+}
+
 /// What `TokenRenewing.renew(rejected:)` found.
 enum RenewalOutcome: Equatable, Sendable {
     /// A token to use instead of the rejected one.

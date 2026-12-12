@@ -42,6 +42,8 @@ final class PullRequestStore {
     @ObservationIgnored private let refreshInterval: Duration
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Whether the Mac is asleep: the timer skips its refresh then.
+    @ObservationIgnored private let isAsleep: @MainActor () -> Bool
     /// Told about each load that finishes for the current token, and about
     /// token changes. The notifications model, in the app.
     @ObservationIgnored private let observer: (any PullRequestLoadObserving)?
@@ -72,6 +74,7 @@ final class PullRequestStore {
         refreshInterval: Duration = PullRequestStore.defaultRefreshInterval,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping @Sendable () -> Date = { Date() },
+        isAsleep: @escaping @MainActor () -> Bool = { false },
         observer: (any PullRequestLoadObserving)? = nil,
         renewer: (any TokenRenewing)? = nil
     ) {
@@ -80,6 +83,7 @@ final class PullRequestStore {
         self.refreshInterval = refreshInterval
         self.sleep = sleep
         self.now = now
+        self.isAsleep = isAsleep
         self.observer = observer
         self.renewer = renewer
     }
@@ -181,7 +185,8 @@ final class PullRequestStore {
         await withCheckedContinuation { waiters.append($0) }
     }
 
-    /// Refreshes every `refreshInterval` until `stopTimer()`.
+    /// Refreshes every `refreshInterval` until `stopTimer()`, except while
+    /// the Mac is asleep.
     func startTimer() {
         guard timer == nil else { return }
         let interval = refreshInterval
@@ -190,6 +195,12 @@ final class PullRequestStore {
             while !Task.isCancelled {
                 do { try await sleep(interval) } catch { return }
                 guard let self, !Task.isCancelled else { return }
+                // A maintenance wake: nothing can load, and a renewal whose
+                // answer is lost would spend the refresh token.
+                if self.isAsleep() {
+                    Log.load.notice("Skipped a refresh while the Mac sleeps")
+                    continue
+                }
                 await self.load()
             }
         }

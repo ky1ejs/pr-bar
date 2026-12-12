@@ -70,8 +70,9 @@ final class AppModel {
     let store: PullRequestStore
     let settings: SettingsViewModel
     let notifications: NotificationsModel
-    /// Logs sleep and wake, from `start()` in a live launch only.
-    private let sleepLog: SleepLog
+    /// Whether the Mac is asleep; watched from `start()` in a live launch
+    /// only.
+    private let sleepState: SleepState
 
     /// Where non-live launches keep the notifications setting, apart from
     /// the app's own defaults.
@@ -105,14 +106,16 @@ final class AppModel {
         let renewer: (any TokenRenewing)? = mode == .live
             ? TokenRenewer(store: tokenStore, refresher: live.tokenRefresher)
             : nil
+        let sleepState = SleepState()
         let store = PullRequestStore(
             tokenStore: tokenStore,
             makeClient: makeClient,
+            isAsleep: { sleepState.isAsleep },
             observer: notifications,
             renewer: renewer
         )
         self.tokenStore = tokenStore
-        self.sleepLog = SleepLog()
+        self.sleepState = sleepState
         self.store = store
         self.notifications = notifications
         // Only a live launch reaches SMAppService; every other mode is inert.
@@ -143,12 +146,12 @@ final class AppModel {
     /// Whether launching loads pull requests and starts the timer.
     var loadsAtLaunch: Bool { mode != .testHost }
 
-    /// Starts handling notification clicks and the updater, logging sleep
+    /// Starts handling notification clicks and the updater, watching sleep
     /// and wake (live only), loads the sections for the menu bar count and
     /// starts the refresh timer.
     func start() {
         guard loadsAtLaunch else { return }
-        if mode == .live { sleepLog.start() }
+        if mode == .live { sleepState.start() }
         notifications.activate()
         settings.updates.start()
         store.startTimer()

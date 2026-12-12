@@ -306,6 +306,31 @@ struct PullRequestStoreTests {
         #expect(client.calls.count == 4)
     }
 
+    @Test func timerSkipsRefreshesWhileTheMacSleeps() async {
+        let clock = self.clock
+        let asleep = MainActorFlag(true)
+        let store = PullRequestStore(
+            tokenStore: InMemoryTokenStore(token: "ghp_test"),
+            makeClient: factory.make,
+            refreshInterval: .seconds(300),
+            sleep: { try await clock.sleep($0) },
+            now: { clock.now },
+            isAsleep: { asleep.value }
+        )
+        store.startTimer()
+        await waitUntil { clock.sleeperCount == 1 }
+
+        clock.fire()
+        await waitUntil { clock.requested.count == 2 && clock.sleeperCount == 1 }
+        #expect(client.calls.isEmpty)
+
+        asleep.value = false
+        clock.fire()
+        await waitUntil { client.calls.count == 2 && clock.sleeperCount == 1 }
+        #expect(client.calls.count == 2)
+        store.stopTimer()
+    }
+
     @Test func timerRefreshesEveryInterval() async {
         let store = makeStore()
         store.startTimer()
