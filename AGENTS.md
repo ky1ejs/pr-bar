@@ -25,6 +25,7 @@ xcodegen generate && xcodebuild -project PRBar.xcodeproj -scheme PRBar -destinat
 - `docs/screenshots/`: the README screenshot, `popover-light.png` and `popover-dark.png`, written by `scripts/render-screenshot.sh`. Outside app code, so changing them publishes nothing.
 - `.github/workflows/ci.yml`: build and test on pull requests and pushes to `main`, then build and check the disk image from the Debug app; and, on pull requests, the README screenshot check (`readme-screenshot`).
 - `.github/workflows/release.yml`: on every push to `main` that changes app code, works out the next version, then signs, notarizes, tags and publishes a release (see Releasing).
+- `.github/dependabot.yml`: weekly, grouped Dependabot updates for the workflows' actions, with a 7-day cooldown. Its PRs are reviewed, not auto-merged. It does not cover Sparkle (no `Package.swift` or `Package.resolved` is committed), which is bumped by hand (see In-app updates).
 - `.loop/settings.md`: settings for the agent loop that works on this repo.
 
 ## Releasing
